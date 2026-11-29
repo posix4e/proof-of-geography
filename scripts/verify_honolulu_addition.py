@@ -219,9 +219,10 @@ def run_self_test(pog_cli: Path) -> None:
             entry["public_key_hex"] = pk
             staged_grid["anchors"].append(entry)
 
-        assert len(staged_grid["anchors"]) == 44
-        grid_path = tdp / "staged_44.json"
-        signed_path = tdp / "signed_44.json"
+        expected_staged_total = len(baseline_pub["anchors"]) + len(patch["candidate_anchors"])
+        assert len(staged_grid["anchors"]) == expected_staged_total
+        grid_path = tdp / "staged_hnl.json"
+        signed_path = tdp / "signed_hnl.json"
         grid_path.write_text(json.dumps(staged_grid, indent=2))
 
         # 3.0 Signing WITHOUT --allow-dev-anchors MUST FAIL CLOSED (cannot accidentally sign HNL into prod!)
@@ -289,7 +290,7 @@ def run_self_test(pog_cli: Path) -> None:
             text=True,
         )
         assert diag_res.returncode == 0, f"Diagnostic verify-registry failed: {diag_res.stdout} {diag_res.stderr}"
-        assert "44 Anchors" in diag_res.stdout, f"Expected 44 Anchors, got: {diag_res.stdout}"
+        assert f"{expected_staged_total} Anchors" in diag_res.stdout, f"Expected {expected_staged_total} Anchors, got: {diag_res.stdout}"
 
         # 3b. Production verification (NO --allow-dev-anchors) MUST FAIL CLOSED and name both Honolulu anchors!
         prod_res = subprocess.run(

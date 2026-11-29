@@ -17,7 +17,7 @@
       },
       "endpoint_tcp": "13.245.77.91:7443",
       "endpoint_udp": "13.245.77.91:7444",
-      "public_key_hex": "222748ef8b32b79d9ece365f4f45f8d98b850989f4f93d9023cca253535c550d"
+      "public_key_hex": "a939f1c5b55ba9ea1d377147430fcc880b25b383cad01f399767f2f8c7a348bb"
     },
     {
       "anchor_id": "aws-ap-east-1-hongkong",
@@ -33,7 +33,7 @@
       },
       "endpoint_tcp": "95.40.73.70:7443",
       "endpoint_udp": "95.40.73.70:7444",
-      "public_key_hex": "0062e17b36cd5156a58e821d5deadab80b0151d28e0dbda90d04b1506778e852"
+      "public_key_hex": "8c659c24452505624bfa192fd84c8802bf9ae6bc0f9924f8545996e805f4bdc1"
     },
     {
       "anchor_id": "aws-ap-northeast-1-tokyo",
@@ -49,7 +49,7 @@
       },
       "endpoint_tcp": "3.112.66.164:7443",
       "endpoint_udp": "3.112.66.164:7444",
-      "public_key_hex": "64cdb99abc5476bcfa1186e4766dac5c347fc5582d8d9983f0ad7e8339d19f12"
+      "public_key_hex": "dd6e56e7e006b5e8b0eb873be6f77de035a2fb14ff865c33a80b8b259d5fabda"
     },
     {
       "anchor_id": "aws-ap-northeast-2-seoul",
@@ -65,7 +65,7 @@
       },
       "endpoint_tcp": "3.36.64.107:7443",
       "endpoint_udp": "3.36.64.107:7444",
-      "public_key_hex": "75661a65a4a22f789ecb0ec5b2934d10f84fce2e5a407aa7bd6919ac0792f86a"
+      "public_key_hex": "d7bceb294668d851b0adca4ddda7a6c1e255095792048d03ff878c7b969a92af"
     },
     {
       "anchor_id": "aws-ap-northeast-3-osaka",
@@ -81,7 +81,7 @@
       },
       "endpoint_tcp": "15.168.131.118:7443",
       "endpoint_udp": "15.168.131.118:7444",
-      "public_key_hex": "f47275b4bcc11e025afe4185355db4a75d2c8f9c620eca52e1c1a23cf7b8df64"
+      "public_key_hex": "905fb4724fc83c8886fc97b30a1bfaf3af2159cac6dbf355c1a1dac75c5166fa"
     },
     {
       "anchor_id": "aws-ap-south-1-mumbai",
@@ -97,7 +97,7 @@
       },
       "endpoint_tcp": "13.200.224.172:7443",
       "endpoint_udp": "13.200.224.172:7444",
-      "public_key_hex": "470c9be61cf2a2f94e5039e2305667d4ead9ccfbe05f6af6ca5f93a5869ffe9f"
+      "public_key_hex": "3ecc10e8df10b8a5e2eb3abd33f8bfcfe398c69c7c06e4b405c30a86fe495fae"
     },
     {
       "anchor_id": "aws-ap-southeast-1-singapore",
@@ -113,7 +113,7 @@
       },
       "endpoint_tcp": "13.212.123.78:7443",
       "endpoint_udp": "13.212.123.78:7444",
-      "public_key_hex": "0595a8a4ff8de97784ba9c3370cb5b987507b70ddd37b5aae09ef1cca7fb80c6"
+      "public_key_hex": "c5fee4f90dcc0bda87a103ed3adcbdc26fed9c1d76779252e1f99ed2bb163fd2"
     },
     {
       "anchor_id": "aws-ap-southeast-2-sydney",
@@ -129,7 +129,7 @@
       },
       "endpoint_tcp": "54.253.235.190:7443",
       "endpoint_udp": "54.253.235.190:7444",
-      "public_key_hex": "0b7b279045651df934ffb03975cd16036db8fca06fd5da091341549ad27b40a7"
+      "public_key_hex": "24f59e67dbc73dcbc832546e5429a48acc73d6e5060e01d9ba1c9c3d77dff03c"
     },
     {
       "anchor_id": "aws-ap-southeast-3-jakarta",
@@ -145,7 +145,7 @@
       },
       "endpoint_tcp": "15.232.26.141:7443",
       "endpoint_udp": "15.232.26.141:7444",
-      "public_key_hex": "40d314263909450452e91b2d71ef0315e926eb6f9e5a655fc6ab78eda4bfa339"
+      "public_key_hex": "1bc61002a43f8b15471dc29a2d5ba747908cc19fee550f2ee9053bee4f3a12d0"
     },
     {
       "anchor_id": "aws-ap-southeast-6-auckland",
@@ -161,7 +161,7 @@
       },
       "endpoint_tcp": "3.102.191.64:7443",
       "endpoint_udp": "3.102.191.64:7444",
-      "public_key_hex": "bac33322596770178488376b52990c7e07c07b584e5245e04444a25314867180"
+      "public_key_hex": "5b1b66e42888123a3e7392485f0908224b7b975beeda58580c2e3f8f5b470fb6"
     },
     {
       "anchor_id": "aws-ca-central-1-montreal",
@@ -177,7 +177,7 @@
       },
       "endpoint_tcp": "3.98.138.213:7443",
       "endpoint_udp": "3.98.138.213:7444",
-      "public_key_hex": "9d85eee5adbbf1b47e957d8d966489276ae0ed5e1a4c4882e3ea4b17ccd35c73"
+      "public_key_hex": "ec49e4325ebf9553104f881fef25f41a2255bf2bf1788daac33ea57a906b5ff8"
     },
     {
       "anchor_id": "aws-ca-west-1-calgary",
@@ -193,7 +193,7 @@
       },
       "endpoint_tcp": "16.174.161.16:7443",
       "endpoint_udp": "16.174.161.16:7444",
-      "public_key_hex": "73323fba34eb663b1456527e489b594500831734cbe1c1d273cd21ad889ffa73"
+      "public_key_hex": "0f7c9741433aa8ca75bcbeff415264f93b459d2b0c51ed4aa9e188d4f153efee"
     },
     {
       "anchor_id": "aws-eu-central-1-frankfurt",
@@ -209,7 +209,7 @@
       },
       "endpoint_tcp": "3.69.238.172:7443",
       "endpoint_udp": "3.69.238.172:7444",
-      "public_key_hex": "3fa990ac57116e84d912de2cecccdc451cdd39822364e584b7705f742f54b2df"
+      "public_key_hex": "d485079d3baeb041a32d0a6e4c19b2871321d9fd1732b2058ea11ba0d2e25010"
     },
     {
       "anchor_id": "aws-eu-central-2-zurich",
@@ -225,7 +225,7 @@
       },
       "endpoint_tcp": "16.18.184.186:7443",
       "endpoint_udp": "16.18.184.186:7444",
-      "public_key_hex": "7d0c3e23bd79262326581212bcabe128031167e3afd9873918b2ea1adb06f56b"
+      "public_key_hex": "fcac5272f81ff59a1c8befb58c5aa3835baadc2cbb6d49a285f5568a181dea17"
     },
     {
       "anchor_id": "aws-eu-north-1-stockholm",
@@ -241,7 +241,7 @@
       },
       "endpoint_tcp": "13.49.78.42:7443",
       "endpoint_udp": "13.49.78.42:7444",
-      "public_key_hex": "893d68ea78e7cad244c502a5a772806db13fdc193ed04d5653c073dd1f23b3f6"
+      "public_key_hex": "aec25dce880b251d63ea771b798a9ed94bdd0a0e272db8f96df464b3fd5495bb"
     },
     {
       "anchor_id": "aws-eu-south-1-milan",
@@ -257,7 +257,7 @@
       },
       "endpoint_tcp": "16.22.167.203:7443",
       "endpoint_udp": "16.22.167.203:7444",
-      "public_key_hex": "8a223e3f7ad19070093854f64a5c687962b3d0efd5079c1f4bd61de067278c7a"
+      "public_key_hex": "fbada272deea1d9e433922cc9c60a88ba82234536e6f18e990b938c3b477678c"
     },
     {
       "anchor_id": "aws-eu-south-2-spain",
@@ -273,7 +273,7 @@
       },
       "endpoint_tcp": "89.60.251.8:7443",
       "endpoint_udp": "89.60.251.8:7444",
-      "public_key_hex": "39cacfe85660a92e28d78d374aae1d2b1609c30f2bcbbbe1c64a670fd74f4adb"
+      "public_key_hex": "61b76a687ba2eb95c18c5589b90699655d5364db7a23a899741336418e0148eb"
     },
     {
       "anchor_id": "aws-eu-west-1-dublin",
@@ -289,7 +289,7 @@
       },
       "endpoint_tcp": "108.131.154.66:7443",
       "endpoint_udp": "108.131.154.66:7444",
-      "public_key_hex": "4934a38b3fcf681babbe2e8ee3aea97a7749df57ac0facef7a2fbe85da19d4d6"
+      "public_key_hex": "b478bb46772926abcf8aed6e414e48ef26e1fed07a1e89cf881c35e107384cfb"
     },
     {
       "anchor_id": "aws-eu-west-2-london",
@@ -305,7 +305,7 @@
       },
       "endpoint_tcp": "18.171.222.160:7443",
       "endpoint_udp": "18.171.222.160:7444",
-      "public_key_hex": "1dda6dfed76bad8fb73985fbac8731a5d19ae92ac627667ceb0b85054c6a59e8"
+      "public_key_hex": "5ac97470c8dccae820fa07ca16b63b3e03c938abeb42700be2193609ae305eab"
     },
     {
       "anchor_id": "aws-eu-west-3-paris",
@@ -321,7 +321,7 @@
       },
       "endpoint_tcp": "51.44.182.9:7443",
       "endpoint_udp": "51.44.182.9:7444",
-      "public_key_hex": "6294bf599c69f3eac620caf6bac54a1244352dcd063d90d8ff91a49760e2a51f"
+      "public_key_hex": "cd92769f013cc180a308c455b46df4ae5a6ebd61f74ba3f8de6c6b3e9eeca108"
     },
     {
       "anchor_id": "aws-il-central-1-telaviv",
@@ -337,7 +337,7 @@
       },
       "endpoint_tcp": "51.17.8.242:7443",
       "endpoint_udp": "51.17.8.242:7444",
-      "public_key_hex": "e9061db4658946875aef4ebeff191ef24e7a22eedca4e1e745178dca5b1179c7"
+      "public_key_hex": "b1203eccbff88f1fe1e9b3bc9ffa83d279ac8226a48397959f44dfaf73f72de3"
     },
     {
       "anchor_id": "aws-mx-central-1-queretaro",
@@ -353,7 +353,7 @@
       },
       "endpoint_tcp": "78.12.243.190:7443",
       "endpoint_udp": "78.12.243.190:7444",
-      "public_key_hex": "feb40c0cc86c7d0591d606aff5f0633b4fad652b376503197e88d39cd77feb5e"
+      "public_key_hex": "0626961b9faab03a53dc27b3bb01c9a568168f33e92c70b2c6fa51cee66acccf"
     },
     {
       "anchor_id": "aws-sa-east-1-saopaulo",
@@ -369,7 +369,7 @@
       },
       "endpoint_tcp": "56.125.8.168:7443",
       "endpoint_udp": "56.125.8.168:7444",
-      "public_key_hex": "6b789ea4257e0b3f869050cbcb1512b5c6ac10d72d4795cee99be5ffaa259f73"
+      "public_key_hex": "36447faaa7ed1608a2f2675cc0245272e0c0c5f820eea72503252bf5e5f10dcf"
     },
     {
       "anchor_id": "aws-us-east-1-nvirginia",
@@ -385,7 +385,7 @@
       },
       "endpoint_tcp": "44.221.61.118:7443",
       "endpoint_udp": "44.221.61.118:7444",
-      "public_key_hex": "23523dddca2c9ec80947a551785abe99c6fd7b4f9e1ccea2e883d20a8c280817"
+      "public_key_hex": "05e93d9fe299e5eddf112e5bbb68d3b6883be38ea9e69336640cab65674d9279"
     },
     {
       "anchor_id": "aws-us-east-2-ohio",
@@ -401,7 +401,7 @@
       },
       "endpoint_tcp": "3.129.21.173:7443",
       "endpoint_udp": "3.129.21.173:7444",
-      "public_key_hex": "37bef0068edad3500279aec4aa34d70b39b579d5a55a23a4836b3ede0cc2be27"
+      "public_key_hex": "045bdfdded8de2d032f91ffb9589f580fac2fc7ace2dcb3deb64c2082c13732f"
     },
     {
       "anchor_id": "aws-us-west-1-sanjose",
@@ -417,7 +417,7 @@
       },
       "endpoint_tcp": "3.101.39.221:7443",
       "endpoint_udp": "3.101.39.221:7444",
-      "public_key_hex": "6c9ba0a9b3fe4576bfe689f6ec1910c7ad2f8b8cb7bb02853f77238735ac3151"
+      "public_key_hex": "a897d4e5d0440f35bf5b9d6f17356a915b15bcfa036af1f22578b33596f13067"
     },
     {
       "anchor_id": "aws-us-west-2-oregon",
@@ -433,7 +433,7 @@
       },
       "endpoint_tcp": "35.90.228.173:7443",
       "endpoint_udp": "35.90.228.173:7444",
-      "public_key_hex": "21cc31d638c71d1deaf7516a82db93630b6afad8c877fb55445a75081ec1b966"
+      "public_key_hex": "408995df0fe3010202a4fb0984836ae4c5a9a2f5fb1e1bfa5202499e5822a399"
     },
     {
       "anchor_id": "azure-eastus-ashburn-cvm",
@@ -449,7 +449,7 @@
       },
       "endpoint_tcp": "20.115.112.196:7443",
       "endpoint_udp": "20.115.112.196:7444",
-      "public_key_hex": "50e89155d91f5b320a0fe6305056703e394fabc36d85f214c5b1bd29f3c48e5a"
+      "public_key_hex": "864634416ba95f2b797a9c43771db80981b3ab2fe071cb7e6ed61bfe8bad009b"
     },
     {
       "anchor_id": "azure-germanywestcentral-frankfurt-cvm",
@@ -465,7 +465,7 @@
       },
       "endpoint_tcp": "20.113.24.39:7443",
       "endpoint_udp": "20.113.24.39:7444",
-      "public_key_hex": "415a52f3f8502aa269a80b7d5d3daed9321fa1675e1cd24c69d0245533207a84"
+      "public_key_hex": "da49b5839a6258e0cd9c55fa171b7f9bd8aeb61c40599c8b27bcc1ba6511badf"
     },
     {
       "anchor_id": "azure-italynorth-milan-cvm",
@@ -481,7 +481,7 @@
       },
       "endpoint_tcp": "4.232.93.138:7443",
       "endpoint_udp": "4.232.93.138:7444",
-      "public_key_hex": "83fc7a833051b1e816596d035260b4ae98f923c85817bca65c0cabd946191c50"
+      "public_key_hex": "eeb91ce894f8fcba1e800ab0e77a582d69f95f845ec5a0486283a04ed3448ac5"
     },
     {
       "anchor_id": "azure-koreacentral-seoul-cvm",
@@ -497,7 +497,7 @@
       },
       "endpoint_tcp": "52.231.70.240:7443",
       "endpoint_udp": "52.231.70.240:7444",
-      "public_key_hex": "0aa2346160721e5ed64fd0cb2b9143d4d34eff91ac6b6949cbb2a5194093ff34"
+      "public_key_hex": "8629a7097a4906abd95c531591e937d4a247498d75551b330ad2cf724d4c6900"
     },
     {
       "anchor_id": "azure-polandcentral-warsaw-cvm",
@@ -513,7 +513,7 @@
       },
       "endpoint_tcp": "74.248.34.212:7443",
       "endpoint_udp": "74.248.34.212:7444",
-      "public_key_hex": "d7dff3e21a3d2009cc43a47d4d5d2d819f4b84a7259d0818be73994df7889145"
+      "public_key_hex": "7817d31e34ce719ad0fbf68235ab3fa185b3dd85fa516b51f4bb384ef33bbf68"
     },
     {
       "anchor_id": "azure-southcentralus-sanantonio-cvm",
@@ -529,7 +529,7 @@
       },
       "endpoint_tcp": "20.114.65.56:7443",
       "endpoint_udp": "20.114.65.56:7444",
-      "public_key_hex": "d059cb4f0871d9a93671f126710761a35c9b0df8445459a95e21ec85558b681a"
+      "public_key_hex": "6e2e9a25a5ae3ffb4bfbc4290963303bcbef5bce6bd32799a3f87970d140f31d"
     },
     {
       "anchor_id": "azure-swedencentral-gavle-cvm",
@@ -545,7 +545,7 @@
       },
       "endpoint_tcp": "20.91.210.172:7443",
       "endpoint_udp": "20.91.210.172:7444",
-      "public_key_hex": "b47f5e61b490aa719c2b5a10be0af5d28310879d33beb74468a892de06ecfb40"
+      "public_key_hex": "8198a4ef1022b41f13eecbec211ad6ab2e0bbbdb4cc9eb07ce97dfbfb05b220b"
     },
     {
       "anchor_id": "azure-uaenorth-dubai-cvm",
@@ -561,7 +561,7 @@
       },
       "endpoint_tcp": "40.123.207.7:7443",
       "endpoint_udp": "40.123.207.7:7444",
-      "public_key_hex": "022e497d6e6cf273b5d4b08a61a70ab9516edad307555063060d746bee2aab0b"
+      "public_key_hex": "57f415465f7927c1ad1e3b32acd3af6e691adab484f6434ff63f83cb7b769d97"
     },
     {
       "anchor_id": "azure-uksouth-london-cvm",
@@ -577,7 +577,7 @@
       },
       "endpoint_tcp": "20.68.226.243:7443",
       "endpoint_udp": "20.68.226.243:7444",
-      "public_key_hex": "7c962c40d8015b4a1dbbe011e3b14522d759b4a20470d40fc6431140e919f08e"
+      "public_key_hex": "a8555ea7f6e397794c80fdc6a6d787a3fda84bb6fa496659065aba92f9c83f48"
     },
     {
       "anchor_id": "azure-westus3-phoenix-cvm",
@@ -593,7 +593,7 @@
       },
       "endpoint_tcp": "20.38.0.16:7443",
       "endpoint_udp": "20.38.0.16:7444",
-      "public_key_hex": "46c782c327b4656f783e3a1fcf24ea911f688089ef6d903889fef151fc4aee5a"
+      "public_key_hex": "1ffe2c53bfa5bce4be224359250e0ef872bd4494497be6924f16460e4642924e"
     },
     {
       "anchor_id": "gcp-asia-southeast1-singapore",
@@ -609,7 +609,7 @@
       },
       "endpoint_tcp": "34.2.145.119:7443",
       "endpoint_udp": "34.2.145.119:7444",
-      "public_key_hex": "ff9ee2e9394d2eac56be059a0575e2011920f1aa3e223f90b372ff0678e04559"
+      "public_key_hex": "604f1d7d4395d159c3ecad877a60e34ed94a67cb00f55de0d28cce1062ec28be"
     },
     {
       "anchor_id": "gcp-europe-west2-london",
@@ -625,7 +625,7 @@
       },
       "endpoint_tcp": "35.214.10.90:7443",
       "endpoint_udp": "35.214.10.90:7444",
-      "public_key_hex": "b28e361aa97eaaddf6a5414b69458255f199beb82732151bba7a37700b893434"
+      "public_key_hex": "3ecb3a034b88351d1cf2eaa7557ea4a811b634bb4f3422f54f3a926f489e2e3f"
     },
     {
       "anchor_id": "gcp-europe-west3-frankfurt",
@@ -641,7 +641,7 @@
       },
       "endpoint_tcp": "35.207.136.128:7443",
       "endpoint_udp": "35.207.136.128:7444",
-      "public_key_hex": "cbdebd17ad38a69ab7c164895faed113181acbe547fbdabaead23cd44c84efdd"
+      "public_key_hex": "e589fa33383272051c109ba67ca88a477ee9e458c3499a7114d3c27af0da1a10"
     },
     {
       "anchor_id": "gcp-europe-west4-netherlands",
@@ -657,7 +657,7 @@
       },
       "endpoint_tcp": "35.214.132.111:7443",
       "endpoint_udp": "35.214.132.111:7444",
-      "public_key_hex": "c143eca186e773c78ed3e5b93a50cb8aaf90b0313a77e379e959cd57f4648ba2"
+      "public_key_hex": "ab4b5d0b6f0c7de2668c3115c5ed6e45629c293360a403479cb5590c134e0d0e"
     },
     {
       "anchor_id": "gcp-us-central1-iowa",
@@ -673,7 +673,7 @@
       },
       "endpoint_tcp": "35.209.22.219:7443",
       "endpoint_udp": "35.209.22.219:7444",
-      "public_key_hex": "02fdd623b4e4d5de67e58550352b524510be8b917ee2d026f63a2af3936de001"
+      "public_key_hex": "40387149d7fb0e003aa3e88c2c44ea8921d4cbfea6a307e67be2f290f1b4feaa"
     },
     {
       "anchor_id": "gcp-us-east4-ashburn",
@@ -689,7 +689,7 @@
       },
       "endpoint_tcp": "34.4.37.46:7443",
       "endpoint_udp": "34.4.37.46:7444",
-      "public_key_hex": "2751c234ebc5be4e5d49d837faeb9e8c3515a16c9da2caa23550d83a5623863e"
+      "public_key_hex": "d7f07f82af4d4786b33136817af72aa35dfae022ef67d37d27c1f1ca42a20041"
     },
     {
       "anchor_id": "gcp-us-west1-oregon",
@@ -705,7 +705,7 @@
       },
       "endpoint_tcp": "34.3.99.152:7443",
       "endpoint_udp": "34.3.99.152:7444",
-      "public_key_hex": "2c625bbbed1f458a26c89f8814b75c01f533cf3e561bd9b8a9b65df8f29e941f"
+      "public_key_hex": "78140af17f726be124393c079200c24ff38c01f3195e478fbf95fccda02d2e7e"
     }
   ]
 }
