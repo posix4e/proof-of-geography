@@ -1,9 +1,9 @@
 # Security Fix Report: Authenticated Phase 1 Handshake v2 (`POG-PHASE1-V2`)
 
-**Date:** 2026-11-28  
+**Date:** 2026-11-28 (deployed & verified live 2026-11-29)  
 **Base Commit Audited:** `1480767`  
-**Scope:** Local source fix, adversarial regression suite, and verification only.  
-**Live Deployment Status:** **NOT DEPLOYED.** Live Constellation Anchors (`v0.1.9`) and `https://llm.proofofgeography.com` have **not** been upgraded, re-attested, or re-pinned. Do **not** claim live nodes are patched until the coordinated rollout checklist below is executed and verified.
+**Fix Release / Manifest Commits:** `v0.2.0` (`3fe95ee`), 44-node live `v0.2.0` Constellation manifests (`5290f62`)  
+**Live Deployment Status:** **DEPLOYED & VERIFIED LIVE (`v0.2.0`).** All 44 live Hardware TEE Constellation Anchors (`27` AWS Nitro Enclaves, `10` zero-SSH Azure Confidential VMs on gallery `1.2.0`, `7` GCP Intel TDX / AMD SEV-SNP), `https://llm.proofofgeography.com`, and `https://proofofgeography.com` are upgraded to `v0.2.0` (`POG-PHASE1-V2`), re-attested, re-endorsed, re-signed, and verified end-to-end (including live legacy unsigned v1 rejection probes across all 4 TEE platforms).
 
 ---
 
@@ -118,11 +118,28 @@ All local tests were executed against the patched working tree:
   - `Phase1InitRequest`, `Phase1InitResponse`, and `Phase1Confirm` strictly enforce `protocol_version == 2` and reject legacy unsigned v1 requests and legacy `"READY\n"` signals.
   - Therefore, **v2 clients cannot probe unpatched v1 Anchors**, and **v2 Anchors will reject unpatched v1 clients**.
   - **Offline bundle compatibility preserved:** `AnchorReceipt`, `GeoProofBundle`, `X-PoG-Proof`, `CoarseJurisdictionLease` (`X-PoG-Lease`), and all TypeScript/Python/Go verifier SDKs remain wire-compatible.
-- **Required Coordinated Rollout Before Claiming Live Fleet Protection:**
-  1. Build and publish a new release (e.g., `v0.2.0`) of static `musl` `pog-anchor` / `pog-cli` / `pog-prover`, the AWS Nitro Enclave ARM64 `.eif` (which changes measured Nitro `PCR0`/`PCR1`/`PCR2`), and the `pog-llm-demo` Confidential Space OCI container (which changes the pinned `sha256:...` container `image_digest`).
-  2. Upgrade all 44 live Constellation Anchors (27 AWS Nitro Enclaves + 10 Azure CVMs + 7 GCP Intel TDX/AMD SEV-SNP), collect fresh `/attest?nonce=` hardware attestations, update `config/public_anchors.json` & `config/hw_tee_anchors.json`, re-issue per-Anchor endorsements, re-sign `config/signed_public_network.json` & `config/signed_hw_tee_network.json` with the local offline operator root key, and sync to `https://proofofgeography.com`.
-  3. Redeploy `https://llm.proofofgeography.com` on the new v2 `pog-llm-demo` container image and update pinned container digest / Nitro PCR documentation.
-  4. Verify live end-to-end (`pog-cli network audit-live --require-fresh-attest`, `pog-cli probe-live`, `pog-cli demo-client --require-geo-quorum`, and confirm live Anchors reject legacy v1 packets).
+- **Completed Coordinated Rollout & Live Production Verification (`v0.2.0`):**
+  1. **Release Artifacts Published (`v0.2.0`, commit `3fe95ee`):**
+     - Static `musl` Linux `x86_64` & `aarch64` tarballs + non-debug ARM64 AWS Nitro Enclave `.eif` (`pog-anchor-arm64.eif`, SHA-256 `bfcb0a1458563806…`) published on GitHub Releases (`v0.2.0`).
+     - Pinned `v0.2.0` AWS Nitro Enclave PCRs:
+       - `PCR0`: `d2b461505eff44cb25bc9db150ec6a2674c8e38a89c23e05cd56dd0864bc252bf51121e7df2484883f31b50c4f246cde`
+       - `PCR1`: `3b4a7e1b5f13c5a1000b3ed32ef8995ee13e9876329f9bc72650b918329ef9cf4e2e4d1e1e37375dab0ba56ba0974d03`
+       - `PCR2`: `1fe7f884fc6729c888cc8c8bbf8055a809ecb25a90a09f61b421e0cfef1104facc8d91d8f0c1bb4fdf6d5dbe84b21a9d`
+  2. **All 44/44 Live Hardware TEE Constellation Anchors Upgraded, Re-Attested, Re-Endorsed & Re-Signed (`5290f62`):**
+     - **27/27 AWS Nitro Enclaves** (`c6g.large`, non-debug `Flags=NONE`, `IMDS=disabled`): upgraded to `v0.2.0` `.eif`, hot-endorsed, **27/27 PASS** offline AWS Nitro Root-G1 + pinned `v0.2.0` `PCR0`/`PCR1`/`PCR2`.
+     - **7/7 GCP Hardware TEEs** (`2` Intel TDX + `5` AMD SEV-SNP): upgraded to `v0.2.0` static `musl` binary, hot-endorsed, **7/7 PASS** offline Intel SGX Root CA (`2/2`) + AMD KDS `VCEK→ASK→ARK-Milan` (`5/5`).
+     - **10/10 Zero-SSH Azure Confidential VMs** (`RG-POG-AZURE-CVM`): rebuilt & replicated Specialized zero-SSH gallery image `sig_pog_cvm/pog-anchor-cvm/1.2.0` (`v0.2.0`), rolled out canary-first preserving all 10 static public IPs, zero-SSH endorsed via `POST /endorsement`, **10/10 PASS** offline AMD SEV-SNP ARK + HCL + vTPM measured PCRs.
+     - Both `config/signed_public_network.json` and `config/signed_hw_tee_network.json` re-signed offline strictly **without** `--allow-dev-anchors` (`44` HW TEEs, `0` `SoftwareDev`, `25` countries) and synced to `https://proofofgeography.com/.well-known/pog-network.json`.
+  3. **Verified LLM Demo Redeployed (`https://llm.proofofgeography.com`):**
+     - Rebuilt zero-shell `FROM scratch` OCI image with all 44 live `v0.2.0` pinned Anchor keys: `ghcr.io/jperla/proof-of-geography/pog-llm-demo@sha256:074c2308f048564c4c81229c9db9828b5d0d4373cd8899b7aa72492f8cb633ab`.
+     - Redeployed `gcp-europe-west9-paris` (`34.1.13.45`) on Confidential Space Intel TDX; verified live with `pog-cli demo-client https://llm.proofofgeography.com --expected-image-digest sha256:074c2308f048564c4c81229c9db9828b5d0d4373cd8899b7aa72492f8cb633ab --require-geo-quorum` → **`EXIT 0`** (`16/16` verified European HW TEE receipts across `3` clouds & `10` countries, `geographic_proof_verified: true`, `inference_tee_verified: true`, `tls_channel_binding_verified: true`, $f=1$ bounds: Vacuum `1,509.8 km` / Fiber `865.0 km` / Calibrated `386.0 km`).
+  4. **End-to-End Live Verification Audit (`EXIT 0`):**
+     - **SSH Port 22 Lockdown:** **46/46** hosts have TCP `22` CLOSED.
+     - **AWS IMDS Lockdown:** **27/27** AWS Nitro hosts have `HttpEndpoint=disabled`.
+     - **Strict Let's Encrypt HTTPS (`/ping=204`, `/info`, `endorsement_status=matched`):** **34/34** PASS.
+     - **Offline Vendor-Root Hardware Attestation (`pog-cli network verify-attest`):** **44/44** PASS.
+     - **Live Legacy Unsigned v1 Downgrade Rejection (TCP `:7443`):** **6/6** live probes across AWS Nitro (US + EU), GCP Intel TDX, GCP AMD SEV-SNP, and Azure CVM SEV-SNP (US + EU) immediately closed/rejected legacy unsigned v1 `Phase1InitRequest` with `0` bytes returned.
+     - **Live `v0.2.0` Prover Bundle & Website Verifier (`https://proofofgeography.com/v1/verify-header`):** Fresh Ashburn Intel TDX `v0.2.0` capture succeeded across **44/44** live Hardware TEEs (`27/27` AWS Nitro, `10/10` Azure CVM, `7/7` GCP HW TEE) and verified solid green (`overall_valid: true`, `hardware_attested: true`, `proof_status: "verified"`, `verified_receipts: 44/44`, `unverified: 0`, $f=1$ Vacuum outer bound `332.9 km`).
 - **Guidance for the Paper Draft:**
-  - Describe the **mutually authenticated Phase 1 v2 protocol (`POG-PHASE1-V2`)** as implemented and verified in the open-source codebase.
-  - Accurately note whether live empirical measurements quoted from the earlier `v0.1.9` pilot predate the Phase 1 v2 rollout (Phase 2 timed UDP packets and RTT physics are identical; Phase 1 occurs strictly off the timed critical path), and **do not claim the currently deployed live nodes run v2 until the rollout above is completed**.
+  - The paper may accurately report that the **mutually authenticated Phase 1 v2 protocol (`POG-PHASE1-V2`)** is both implemented/tested in the open-source codebase and **deployed live across the entire 44-node Tri-Cloud Hardware TEE Constellation (`v0.2.0`) and `https://llm.proofofgeography.com`**.
+  - Where historical RTT numbers from the earlier `v0.1.9` pilot are cited alongside fresh `v0.2.0` captures, note that Phase 2 timed UDP packets and RTT physics are unchanged (Phase 1 occurs strictly off the timed critical path).

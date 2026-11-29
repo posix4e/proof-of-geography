@@ -27,14 +27,14 @@ cd proof-of-geography
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:40f18f8f8cc6358c749203838991252f8eb2b01a7a1518514ed93eb7977e8442 \
+  --expected-image-digest sha256:074c2308f048564c4c81229c9db9828b5d0d4373cd8899b7aa72492f8cb633ab \
   --require-geo-quorum
 ```
 
-Real live output (`EXIT 0`):
+Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
 * `inference_tee_verified: true` · `tls_channel_binding_verified: true` · `geographic_proof_verified: true` (`verified_production_hardware_quorum`)
-* **`16/16` hardware TEE receipts across all 3 clouds** (`8` AWS Nitro incl. Paris `2.58 ms` + `5` Azure CVM + `3` GCP HW TEE)
-* Paris $f=1$ Byzantine bounds: **Calibrated 322.9 km** · **Fiber 799.2 km** · **Vacuum $c_0$ 1,420.6 km**
+* **`16/16` hardware TEE receipts across all 3 clouds and 10 countries** (`8` AWS Nitro incl. Paris `2.31 ms` + `5` Azure CVM + `3` GCP HW TEE)
+* Paris $f=1$ Byzantine bounds: **Calibrated 386.0 km** · **Fiber 865.0 km** · **Vacuum $c_0$ 1,509.8 km**
 
 ### 2. Probe Your Machine Against the Live 44-Node Hardware Constellation
 1. **In your browser (zero install):** Open **[https://proofofgeography.com](https://proofofgeography.com)** and click **⚡ Locate Me Live** (or **🕵️ Try to Spoof** / **🔐 Verify**).
@@ -54,21 +54,21 @@ Real live output (`EXIT 0`):
 
 ---
 
-## Live 44-Node Tri-Cloud Hardware TEE Constellation (`v0.1.9`)
+## Live 44-Node Tri-Cloud Hardware TEE Constellation (`v0.2.0`)
 
-Every single Anchor in the public Constellation (`config/public_anchors.json` & `config/signed_public_network.json`) is a **real, vendor-root-verified Hardware TEE** (**44/44 Hardware TEE**, **0 `SoftwareDev`**, **0 Ubuntu**):
+Every single Anchor in the public Constellation (`config/public_anchors.json` & `config/signed_public_network.json`) is a **real, vendor-root-verified Hardware TEE** running the mutually authenticated **Phase 1 v2 (`POG-PHASE1-V2`)** protocol (**44/44 Hardware TEE**, **0 `SoftwareDev`**, **0 unmeasured guests**):
 
 | Cloud Provider | Live HW TEE Anchors | Hardware Silicon & Enclave Runtime | Offline Vendor-Root Verification |
 | :--- | :---: | :--- | :--- |
-| **AWS** | **27** | Non-debug ARM64 **AWS Nitro Enclaves** (`c6g.large`, AL2023 kernel 6.12 + `FROM scratch` EIF `v0.1.9`, IMDS disabled) | **27/27 PASS** — AWS Nitro Root-G1 COSE_Sign1 + pinned `PCR0`/`PCR1`/`PCR2` |
-| **Azure** | **10** | Zero-SSH immutable **Azure Confidential VMs** (`Standard_DC2as_v6` / `v5` AMD SEV-SNP, TCP `:7443` + UDP + HTTP `:7445`) | **10/10 PASS** — AMD SEV-SNP `VCEK → ASK → ARK` pinned silicon root |
-| **GCP** | **7** | **2 Intel TDX** (`c3-standard-4`, Ashburn & Oregon) + **5 AMD SEV-SNP** (`n2d-standard-2` Milan, Iowa / London / Frankfurt / Amsterdam / Singapore; Rocky Linux 9 SELinux Enforcing) | **7/7 PASS** — Intel SGX Root CA (`2/2`) + AMD KDS `VCEK → ASK → ARK-Milan` (`5/5`) |
-| **Total Constellation** | **44** | **6 continents · 3 independent clouds · 34 direct-HTTPS browser-pingable + 10 zero-SSH UDP/TCP Azure CVMs** | **44/44 PASS (100% Hardware TEE)** |
+| **AWS** | **27** | Non-debug ARM64 **AWS Nitro Enclaves** (`c6g.large`, AL2023 kernel 6.12 + `FROM scratch` EIF `v0.2.0`, IMDS disabled) | **27/27 PASS** — AWS Nitro Root-G1 COSE_Sign1 + pinned `v0.2.0` `PCR0`/`PCR1`/`PCR2` |
+| **Azure** | **10** | Zero-SSH immutable **Azure Confidential VMs** (`Standard_DC2as_v6` / `v5` AMD SEV-SNP, gallery `1.2.0` / `v0.2.0`, TCP `:7443` + UDP + HTTP `:7445`) | **10/10 PASS** — AMD SEV-SNP `VCEK → ASK → ARK` pinned silicon root + HCL/vTPM PCRs |
+| **GCP** | **7** | **2 Intel TDX** (`c3-standard-4`, Ashburn & Oregon) + **5 AMD SEV-SNP** (`n2d-standard-2` Milan, Iowa / London / Frankfurt / Amsterdam / Singapore; Rocky Linux 9 SELinux Enforcing, `v0.2.0`) | **7/7 PASS** — Intel SGX Root CA (`2/2`) + AMD KDS `VCEK → ASK → ARK-Milan` (`5/5`) |
+| **Total Constellation** | **44** | **6 continents · 25 countries · 3 independent clouds · 34 direct-HTTPS browser-pingable + 10 zero-SSH UDP/TCP Azure CVMs** | **44/44 PASS (100% Hardware TEE)** |
 
 ### Public Security Lockdown & Federated Constellation PKI
 * **Zero Public SSH (`22/tcp` closed everywhere):** All AWS Security Groups, GCP firewalls, and Azure CVM NSGs block port 22; Anchors close HTTP `80/tcp`.
 * **Zero Cloud Credentials / IMDS Attack Surface:** AWS EC2 IMDS is completely disabled (`http_endpoint = "disabled"` on `27/27`); GCP VMs have zero IAM service account scopes + Shielded VM Secure Boot, vTPM, and Integrity Monitoring; host `iptables` + cloud egress firewalls block RFC1918 private ranges and all Anchor outbound TCP (UDP `123` NTP + `1024-65535` PoG replies only).
-* **Hardened Static `musl` `pog-anchor` (`v0.1.9`) + Enclave Isolation:** Zero-glibc static binary, pinned Google Confidential Space JWKS offline, bounded 32 KiB Phase 1 line cap & 4s/12s Slowloris timeouts, mandatory authenticated UDP `PUNCH` (eliminates UDP reflection DDoS), scoped UDP port window (`40000-40999/udp`), concurrency cap (`64`), per-IP (`12/min`) + global (`600/min`) rate limiting, and strict systemd/enclave confinement.
+* **Hardened Static `musl` `pog-anchor` (`v0.2.0`) + Mutually Authenticated Phase 1 v2 (`POG-PHASE1-V2`):** Zero-glibc static binary, mutually Ed25519-signed & key-confirmed Phase 1 v2 X25519 handshake rejecting unsigned v1 downgrade and RFC 7748 low-order/all-zero DH (see [SECURITY_FIX_REPORT.md](SECURITY_FIX_REPORT.md)), pinned Google Confidential Space JWKS offline, bounded 32 KiB Phase 1 line cap & 4s/12s Slowloris timeouts, mandatory authenticated UDP `PUNCH` (eliminates UDP reflection DDoS), scoped UDP port window (`40000-40999/udp`), concurrency cap (`64`), per-IP (`12/min`) + global (`600/min`) rate limiting, and strict systemd/enclave confinement.
 * **Operator Root-Key Federation & Observed External IPs:** The operator's Ed25519 root private key stays strictly local/offline and signs `https://proofofgeography.com/.well-known/pog-network.json` + per-Anchor `AnchorEndorsement` certs (pinned root public key: `fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1`). Every Anchor signs its observed `prover_observed_ip` view (`distinct_observed_ips`, `ip_view_consistent`) to flag Anycast / split-egress routing, and relying parties can require quorum across `X` independent operator Constellations (e.g., `proofofgeography.com` + Cloudflare + OVH) in the Rust, TypeScript, Python, and Go SDKs. See [docs/FEDERATION.md](docs/FEDERATION.md).
 
 ---
@@ -264,7 +264,7 @@ node --test web/test_geo.mjs
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:40f18f8f8cc6358c749203838991252f8eb2b01a7a1518514ed93eb7977e8442 \
+  --expected-image-digest sha256:074c2308f048564c4c81229c9db9828b5d0d4373cd8899b7aa72492f8cb633ab \
   --require-geo-quorum
 
 # 3. Run the 8-scenario red-team simulation & border-city / anti-smuggling GDOP audits
