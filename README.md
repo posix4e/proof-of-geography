@@ -6,6 +6,9 @@
 
 Like GPS satellites in orbit, **Proof of Geography Anchors** form a global **Constellation** of known-position reference stations across **AWS, Azure, and GCP**—except instead of trusting a self-reported GPS signal, surrounding hardware Trusted Execution Environments (TEEs) bounce microsecond cryptographic challenges off a server's enclave silicon and turn round-trip light travel time into an unforgeable speed-of-light outer bound.
 
+> 📄 **Technical Paper (PDF):** **[Proof of Geography: Attested Latency Bounds for Datacenter Location and Workload Verification](https://proofofgeography.com/paper.pdf)**
+> Full formal model, protocol specification, implementation analysis, and reproducibility results (26 pages, hosted directly at `https://proofofgeography.com/paper.pdf`).
+>
 > 🌐 **Live Speed-of-Light Constellation Visualizer:** **[https://proofofgeography.com](https://proofofgeography.com)**
 > Ping our live **100% Hardware TEE Constellation** from your browser, test speed-of-light spoof detection, verify live `X-PoG-Proof` bundles online, and inspect the **72-Node Rim-Surrounded** target topology.
 >

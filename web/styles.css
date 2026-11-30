@@ -214,6 +214,45 @@ html, body {
   white-space: nowrap;
 }
 .gh-btn:hover { border-color: var(--border-bright); background: rgba(56, 189, 248, 0.12); }
+.gh-btn.paper-btn {
+  border-color: rgba(45, 212, 191, 0.42);
+  background: rgba(45, 212, 191, 0.11);
+  color: #ccfbf1;
+}
+.gh-btn.paper-btn:hover {
+  border-color: rgba(45, 212, 191, 0.78);
+  background: rgba(45, 212, 191, 0.22);
+  color: #f0fdfa;
+}
+
+.paper-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  text-decoration: none;
+  background: rgba(45, 212, 191, 0.08);
+  border: 1px solid rgba(45, 212, 191, 0.34);
+  border-left: 3px solid var(--cyan);
+  color: var(--text);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+.paper-card:hover {
+  background: rgba(45, 212, 191, 0.15);
+  border-color: rgba(45, 212, 191, 0.65);
+  transform: translateY(-1px);
+}
+.paper-card-icon { font-size: 16px; line-height: 1; flex-shrink: 0; }
+.paper-card-body { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 2px; }
+.paper-card-body strong { font-size: 11.5px; color: #ccfbf1; letter-spacing: 0.01em; }
+.paper-card-body span {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  line-height: 1.35;
+}
+.paper-card-arrow { color: var(--cyan); font-size: 13px; font-weight: 700; flex-shrink: 0; }
 
 /* Responsive desktop (e.g. 1440px -> 1024px) — zero title/tab/button clipping! */
 @media (max-width: 1580px) {
@@ -224,13 +263,16 @@ html, body {
   .gh-btn { font-size: 11px; padding: 5px 8px; }
   .top-right { gap: 5px; }
 }
-@media (max-width: 1180px) {
+@media (max-width: 1260px) {
   .tab { font-size: 10.5px; padding: 4.5px 6.5px; }
-  .gh-btn:not(.llm-btn) { display: none; }
+  .gh-btn:not(.llm-btn):not(.paper-btn) { display: none; }
   .status-pill { font-size: 10px; padding: 4px 7px; }
 }
-@media (max-width: 1020px) {
+@media (max-width: 1120px) {
   .gh-btn.llm-btn { display: none; }
+}
+@media (max-width: 980px) {
+  .gh-btn.paper-btn { display: none; }
 }
 
 /* Left Floating Panel */

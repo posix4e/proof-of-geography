@@ -22,7 +22,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=13" />
+  <link rel="stylesheet" href="/styles.css?v=14" />
 </head>
 <body>
   <div id="map"></div>
@@ -51,6 +51,9 @@
         <span id="grid-status-text">Auditing Constellation…</span>
       </div>
       <button id="mobile-panel-btn" class="mobile-panel-btn" type="button" title="Toggle Drawer">Drawer</button>
+      <a class="gh-btn paper-btn" href="/paper.pdf" target="_blank" rel="noopener" title="Read the full Proof of Geography paper (PDF): Attested Latency Bounds for Datacenter Location and Workload Verification">
+        📄 Paper (PDF)
+      </a>
       <a class="gh-btn llm-btn" href="https://llm.proofofgeography.com/" title="Separate Verified LLM Demo: attests and locates the server generating a signed completion (not your browser)">
         🤖 Verified LLM ↗
       </a>
@@ -92,6 +95,16 @@
           <div id="probe-progress-text" class="progress-text">Warming up TLS connections…</div>
         </div>
       </div>
+
+      <!-- Technical Paper Link Card (always visible on desktop and mobile) -->
+      <a class="paper-card" href="/paper.pdf" target="_blank" rel="noopener">
+        <span class="paper-card-icon" aria-hidden="true">📄</span>
+        <span class="paper-card-body">
+          <strong>Technical Paper (PDF)</strong>
+          <span>Attested Latency Bounds for Datacenter Location &amp; Workload Verification</span>
+        </span>
+        <span class="paper-card-arrow" aria-hidden="true">↗</span>
+      </a>
 
       <!-- Honest Attestation & Diagnostic Provenance Banner -->
       <div id="attestation-banner" class="disclaimer-box">
