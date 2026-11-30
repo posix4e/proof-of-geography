@@ -22,6 +22,7 @@ const (
 	CVacuumKmPerS              = 299792.458
 	CFiberKmPerS               = 204000.0
 	HTTPHeaderPoGProof         = "X-PoG-Proof"
+	HTTPHeaderPoGLease         = "X-PoG-Lease"
 )
 
 type LatLon struct {
@@ -42,6 +43,7 @@ type AnchorDescriptor struct {
 	CloudProvider   string           `json:"cloud_provider"`
 	Region          string           `json:"region"`
 	City            string           `json:"city"`
+	CountryCode     string           `json:"country_code,omitempty"`
 	TeeVendor       string           `json:"tee_vendor,omitempty"`
 	Location        LatLon           `json:"location"`
 	EndpointTCP     string           `json:"endpoint_tcp"`
@@ -168,6 +170,11 @@ type VerificationPolicy struct {
 	ClockSlewPpm                uint32
 	AnchorLocationUncertaintyKm float64
 	DisableChordCorrection      bool
+	ExpectedTargetLocation      *LatLon
+	MaxAllowedRadiusKm          float64
+	ExcludedAnchorCountries     []string
+	AllowedAnchorCountries      []string
+	MinDistinctCountries        int
 }
 
 type CoreResult struct {
@@ -180,22 +187,56 @@ type CoreResult struct {
 }
 
 type VerificationReport struct {
-	OverallValid           bool
-	ProofStatus            string
-	HardwareAttested       bool
-	FailureReasons         []string
-	UnverifiedReceipts     []UnverifiedReceipt
-	DistinctClouds         int
-	VerifiedReceipts       int
-	ProverPublicKeyHex     string
-	WorkloadMeasurementHex string
-	HasGpuBinding          bool
-	ObservedProverIPs      []AnchorObservedIP
-	DistinctObservedIPs    []string
-	IPViewConsistent       bool
-	Tier1AVacuum           CoreResult
-	Tier1BFiber            CoreResult
-	Tier2Calibrated        CoreResult
+	OverallValid              bool
+	ProofStatus               string
+	HardwareAttested          bool
+	FailureReasons            []string
+	UnverifiedReceipts        []UnverifiedReceipt
+	DistinctClouds            int
+	DistinctCountries         int
+	EffectiveTargetLocation   LatLon
+	EffectiveRequiredRadiusKm float64
+	VerifiedReceipts          int
+	ProverPublicKeyHex        string
+	WorkloadMeasurementHex    string
+	HasGpuBinding             bool
+	ObservedProverIPs         []AnchorObservedIP
+	DistinctObservedIPs       []string
+	IPViewConsistent          bool
+	Tier1AVacuum              CoreResult
+	Tier1BFiber               CoreResult
+	Tier2Calibrated           CoreResult
+}
+
+type CoarseJurisdictionLease struct {
+	Version                   uint8    `json:"version"`
+	LeaseID                   string   `json:"lease_id"`
+	IssuerNetworkID           string   `json:"issuer_network_id"`
+	IssuerPublicKeyHex        string   `json:"issuer_public_key_hex"`
+	ProverPKHex               string   `json:"prover_pk_hex"`
+	GpuUUID                   *string  `json:"gpu_uuid,omitempty"`
+	WorkloadMeasurementHex    string   `json:"workload_measurement_hex"`
+	AllowedJurisdictions      []string `json:"allowed_jurisdictions"`
+	ExcludedRestrictedRegions []string `json:"excluded_restricted_regions"`
+	BoundTier                 string   `json:"bound_tier"`
+	HardwareAttested          bool     `json:"hardware_attested"`
+	DistinctClouds            uint64   `json:"distinct_clouds"`
+	DistinctCountries         uint64   `json:"distinct_countries"`
+	VerifiedAnchorCount       uint64   `json:"verified_anchor_count"`
+	ProofBundleHashHex        string   `json:"proof_bundle_hash_hex"`
+	IssuedAtUnixS             uint64   `json:"issued_at_unix_s"`
+	ExpiresAtUnixS            uint64   `json:"expires_at_unix_s"`
+	MaxMonotonicLeaseSeconds  uint64   `json:"max_monotonic_lease_seconds"`
+	IssuerSignatureHex        string   `json:"issuer_signature_hex"`
+}
+
+type LeaseVerificationOptions struct {
+	ExpectedProverPKHex         string
+	RequiredAllowedJurisdiction string
+	RequiredExcludedRegion      string
+	RequireHardwareAttested     bool
+	NowUnixS                    uint64
+	ElapsedMonotonicSeconds     *uint64
 }
 
 type PerNetworkVerification struct {
@@ -632,6 +673,7 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 
 	seenAnchors := make(map[string]bool)
 	seenClouds := make(map[string]bool)
+	seenCountries := make(map[string]bool)
 	seenIPs := make(map[string]bool)
 	var observedIPs []AnchorObservedIP
 	var vacDisks, fibDisks, calDisks []disk
@@ -665,6 +707,41 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 				continue
 			}
 		}
+		anchorCC := strings.ToUpper(strings.TrimSpace(a.CountryCode))
+		if anchorCC != "" && len(policy.ExcludedAnchorCountries) > 0 {
+			excluded := false
+			for _, ex := range policy.ExcludedAnchorCountries {
+				if strings.EqualFold(strings.TrimSpace(ex), anchorCC) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				unverified = append(unverified, UnverifiedReceipt{
+					AnchorID: r.AnchorID,
+					Reason:   fmt.Sprintf("anchor %s (country %s) excluded by verifier striking-distance policy", r.AnchorID, anchorCC),
+				})
+				continue
+			}
+		}
+		if len(policy.AllowedAnchorCountries) > 0 {
+			permitted := false
+			if anchorCC != "" {
+				for _, al := range policy.AllowedAnchorCountries {
+					if strings.EqualFold(strings.TrimSpace(al), anchorCC) {
+						permitted = true
+						break
+					}
+				}
+			}
+			if !permitted {
+				unverified = append(unverified, UnverifiedReceipt{
+					AnchorID: r.AnchorID,
+					Reason:   fmt.Sprintf("anchor %s (country %s) not in verifier allowed_anchor_countries", r.AnchorID, anchorCC),
+				})
+				continue
+			}
+		}
 		aPub, err1 := hex.DecodeString(a.PublicKeyHex)
 		sig, err2 := hex.DecodeString(r.AnchorSignatureHex)
 		digest := ReceiptSigningDigest(r)
@@ -693,6 +770,9 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 			continue
 		}
 		seenClouds[a.CloudProvider] = true
+		if anchorCC != "" {
+			seenCountries[anchorCC] = true
+		}
 		seenIPs[r.ProverObservedIP] = true
 		observedIPs = append(observedIPs, AnchorObservedIP{
 			AnchorID:      r.AnchorID,
@@ -720,10 +800,22 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 	if len(seenClouds) < policy.MinCloudProviders {
 		failures = append(failures, fmt.Sprintf("insufficient clouds: %d < %d", len(seenClouds), policy.MinCloudProviders))
 	}
+	if policy.MinDistinctCountries > 0 && len(seenCountries) < policy.MinDistinctCountries {
+		failures = append(failures, fmt.Sprintf("insufficient distinct countries: %d < %d", len(seenCountries), policy.MinDistinctCountries))
+	}
 
-	t1a := solveByzantineCore(vacDisks, policy.MaxByzantine, bundle.TargetLocation, bundle.RequiredRadiusKm)
-	t1b := solveByzantineCore(fibDisks, policy.MaxByzantine, bundle.TargetLocation, bundle.RequiredRadiusKm)
-	t2 := solveByzantineCore(calDisks, policy.MaxByzantine, bundle.TargetLocation, bundle.RequiredRadiusKm)
+	effTarget := bundle.TargetLocation
+	if policy.ExpectedTargetLocation != nil {
+		effTarget = *policy.ExpectedTargetLocation
+	}
+	effReqKm := bundle.RequiredRadiusKm
+	if policy.MaxAllowedRadiusKm > 0 && policy.MaxAllowedRadiusKm < effReqKm {
+		effReqKm = policy.MaxAllowedRadiusKm
+	}
+
+	t1a := solveByzantineCore(vacDisks, policy.MaxByzantine, effTarget, effReqKm)
+	t1b := solveByzantineCore(fibDisks, policy.MaxByzantine, effTarget, effReqKm)
+	t2 := solveByzantineCore(calDisks, policy.MaxByzantine, effTarget, effReqKm)
 
 	enforced := t1a
 	if policy.EnforceTier == "fiber" {
@@ -732,11 +824,11 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 		enforced = t2
 	}
 	if len(vacDisks) > 0 && !enforced.ContainedWithinTarget {
-		failures = append(failures, fmt.Sprintf("enforced tier (%s) failed: %.1f km > %.1f km", policy.EnforceTier, enforced.ProvenMaxRadiusKm, bundle.RequiredRadiusKm))
+		failures = append(failures, fmt.Sprintf("enforced tier (%s) failed: %.1f km > %.1f km", policy.EnforceTier, enforced.ProvenMaxRadiusKm, effReqKm))
 	}
 
 	proofStatus := "verified"
-	if len(vacDisks) < policy.MinAnchors || len(seenClouds) < policy.MinCloudProviders {
+	if len(vacDisks) < policy.MinAnchors || len(seenClouds) < policy.MinCloudProviders || (policy.MinDistinctCountries > 0 && len(seenCountries) < policy.MinDistinctCountries) {
 		proofStatus = "insufficient_verified_anchors"
 	} else if !t1a.Feasible {
 		proofStatus = "inconsistent_measurements"
@@ -755,23 +847,150 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 	sort.Strings(distinctIPs)
 
 	return VerificationReport{
-		OverallValid:           len(failures) == 0,
-		ProofStatus:            proofStatus,
-		HardwareAttested:       proverIsHw && allAnchorsHw && len(vacDisks) > 0,
-		FailureReasons:         failures,
-		UnverifiedReceipts:     unverified,
-		DistinctClouds:         len(seenClouds),
-		VerifiedReceipts:       len(vacDisks),
-		ProverPublicKeyHex:     q.PublicKeyHex,
-		WorkloadMeasurementHex: q.WorkloadMeasurementHex,
-		HasGpuBinding:          q.GpuBinding != nil,
-		ObservedProverIPs:      observedIPs,
-		DistinctObservedIPs:    distinctIPs,
-		IPViewConsistent:       len(distinctIPs) <= 1,
-		Tier1AVacuum:           t1a,
-		Tier1BFiber:            t1b,
-		Tier2Calibrated:        t2,
+		OverallValid:              len(failures) == 0,
+		ProofStatus:               proofStatus,
+		HardwareAttested:          proverIsHw && allAnchorsHw && len(vacDisks) > 0,
+		FailureReasons:            failures,
+		UnverifiedReceipts:        unverified,
+		DistinctClouds:            len(seenClouds),
+		DistinctCountries:         len(seenCountries),
+		EffectiveTargetLocation:   effTarget,
+		EffectiveRequiredRadiusKm: effReqKm,
+		VerifiedReceipts:          len(vacDisks),
+		ProverPublicKeyHex:        q.PublicKeyHex,
+		WorkloadMeasurementHex:    q.WorkloadMeasurementHex,
+		HasGpuBinding:             q.GpuBinding != nil,
+		ObservedProverIPs:         observedIPs,
+		DistinctObservedIPs:       distinctIPs,
+		IPViewConsistent:          len(distinctIPs) <= 1,
+		Tier1AVacuum:              t1a,
+		Tier1BFiber:               t1b,
+		Tier2Calibrated:           t2,
 	}
+}
+
+func DecodeLeaseHeader(headerValue string) (CoarseJurisdictionLease, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(headerValue))
+	if err != nil {
+		return CoarseJurisdictionLease{}, err
+	}
+	var lease CoarseJurisdictionLease
+	err = json.Unmarshal(raw, &lease)
+	return lease, err
+}
+
+func CoarseJurisdictionLeaseDigest(l CoarseJurisdictionLease) [32]byte {
+	h := sha256.New()
+	h.Write([]byte("pog-coarse-jurisdiction-lease-v1"))
+	h.Write([]byte{l.Version})
+	h.Write([]byte(l.LeaseID))
+	h.Write([]byte("|"))
+	h.Write([]byte(l.IssuerNetworkID))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(l.IssuerPublicKeyHex)))
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(l.ProverPKHex)))
+	h.Write([]byte("|"))
+	if l.GpuUUID != nil {
+		h.Write([]byte(*l.GpuUUID))
+	}
+	h.Write([]byte("|"))
+	h.Write([]byte(strings.ToLower(l.WorkloadMeasurementHex)))
+	h.Write([]byte("|"))
+	var b4 [4]byte
+	binary.LittleEndian.PutUint32(b4[:], uint32(len(l.AllowedJurisdictions)))
+	h.Write(b4[:])
+	for _, j := range l.AllowedJurisdictions {
+		h.Write([]byte(j))
+		h.Write([]byte(","))
+	}
+	binary.LittleEndian.PutUint32(b4[:], uint32(len(l.ExcludedRestrictedRegions)))
+	h.Write(b4[:])
+	for _, r := range l.ExcludedRestrictedRegions {
+		h.Write([]byte(r))
+		h.Write([]byte(","))
+	}
+	h.Write([]byte(l.BoundTier))
+	if l.HardwareAttested {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	var b8 [8]byte
+	binary.LittleEndian.PutUint64(b8[:], l.DistinctClouds)
+	h.Write(b8[:])
+	binary.LittleEndian.PutUint64(b8[:], l.DistinctCountries)
+	h.Write(b8[:])
+	binary.LittleEndian.PutUint64(b8[:], l.VerifiedAnchorCount)
+	h.Write(b8[:])
+	h.Write([]byte(strings.ToLower(l.ProofBundleHashHex)))
+	binary.LittleEndian.PutUint64(b8[:], l.IssuedAtUnixS)
+	h.Write(b8[:])
+	binary.LittleEndian.PutUint64(b8[:], l.ExpiresAtUnixS)
+	h.Write(b8[:])
+	binary.LittleEndian.PutUint64(b8[:], l.MaxMonotonicLeaseSeconds)
+	h.Write(b8[:])
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func VerifyCoarseJurisdictionLease(lease CoarseJurisdictionLease, pinnedIssuerPKHex string, opts LeaseVerificationOptions) error {
+	if !strings.EqualFold(lease.IssuerPublicKeyHex, pinnedIssuerPKHex) {
+		return fmt.Errorf("lease issuer_public_key_hex does not match pinned issuer key")
+	}
+	pk, err := hex.DecodeString(pinnedIssuerPKHex)
+	if err != nil || len(pk) != ed25519.PublicKeySize {
+		return fmt.Errorf("invalid pinned issuer Ed25519 public key")
+	}
+	sig, err := hex.DecodeString(lease.IssuerSignatureHex)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("invalid lease Ed25519 signature hex")
+	}
+	digest := CoarseJurisdictionLeaseDigest(lease)
+	if !ed25519.Verify(ed25519.PublicKey(pk), digest[:], sig) {
+		return fmt.Errorf("lease signature invalid")
+	}
+	if opts.RequireHardwareAttested && !lease.HardwareAttested {
+		return fmt.Errorf("lease is not backed by hardware-attested TEE proof")
+	}
+	if opts.ExpectedProverPKHex != "" && !strings.EqualFold(lease.ProverPKHex, opts.ExpectedProverPKHex) {
+		return fmt.Errorf("lease prover_pk_hex mismatch")
+	}
+	if opts.NowUnixS > lease.ExpiresAtUnixS {
+		return fmt.Errorf("lease expired (%d > %d)", opts.NowUnixS, lease.ExpiresAtUnixS)
+	}
+	if lease.IssuedAtUnixS > opts.NowUnixS+300 {
+		return fmt.Errorf("lease issued_at_unix_s is too far in the future")
+	}
+	if opts.ElapsedMonotonicSeconds != nil && *opts.ElapsedMonotonicSeconds > lease.MaxMonotonicLeaseSeconds {
+		return fmt.Errorf("on-chip monotonic lease expired (%ds > max %ds): region lock triggered", *opts.ElapsedMonotonicSeconds, lease.MaxMonotonicLeaseSeconds)
+	}
+	if opts.RequiredAllowedJurisdiction != "" {
+		found := false
+		for _, j := range lease.AllowedJurisdictions {
+			if strings.EqualFold(j, opts.RequiredAllowedJurisdiction) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("lease does not attest allowed jurisdiction %q", opts.RequiredAllowedJurisdiction)
+		}
+	}
+	if opts.RequiredExcludedRegion != "" {
+		found := false
+		for _, r := range lease.ExcludedRestrictedRegions {
+			if strings.EqualFold(r, opts.RequiredExcludedRegion) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("lease does not attest exclusion from restricted region %q", opts.RequiredExcludedRegion)
+		}
+	}
+	return nil
 }
 
 func ValidateProductionRegistry(reg SignedNetworkRegistry) error {

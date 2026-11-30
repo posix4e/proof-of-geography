@@ -617,13 +617,43 @@ async fn run_pog_round(
     Ok(bundle)
 }
 
+const MAX_PROVER_CLIENT_LINE_BYTES: u64 = 64 * 1024;
+const PROVER_CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn read_bounded_line_timeout<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: u64,
+    timeout: Duration,
+    label: &str,
+) -> Result<String> {
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        timeout,
+        tokio::io::AsyncReadExt::take(reader, max_bytes + 1).read_line(&mut line),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("{label} read timeout"))??;
+    if n == 0 {
+        anyhow::bail!("{label}: peer closed connection cleanly");
+    }
+    if n as u64 > max_bytes {
+        anyhow::bail!("{label}: line exceeded {max_bytes} byte cap");
+    }
+    Ok(line)
+}
+
 async fn probe_single_anchor(
     anchor: &AnchorDescriptor,
     udp_sock: UdpSocket,
     client_state: Phase1ClientState,
     allow_dev_anchors: bool,
 ) -> Result<AnchorReceipt> {
-    let stream = TcpStream::connect(&anchor.endpoint_tcp).await?;
+    let stream = tokio::time::timeout(
+        PROVER_CLIENT_IO_TIMEOUT,
+        TcpStream::connect(&anchor.endpoint_tcp),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("TCP connect timeout to {}", anchor.endpoint_tcp))??;
     let stream_peer_ip = stream.peer_addr()?.ip();
     let (reader, mut writer) = stream.into_split();
     let mut buf_reader = BufReader::new(reader);
@@ -633,8 +663,13 @@ async fn probe_single_anchor(
     writer.write_all(req_line.as_bytes()).await?;
     writer.flush().await?;
 
-    let mut resp_line = String::new();
-    buf_reader.read_line(&mut resp_line).await?;
+    let resp_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_PROVER_CLIENT_LINE_BYTES,
+        PROVER_CLIENT_IO_TIMEOUT,
+        "Phase1InitResponse",
+    )
+    .await?;
     let init_resp: Phase1InitResponse = serde_json::from_str(resp_line.trim())?;
 
     let anchor_tee_policy =
@@ -665,9 +700,14 @@ async fn probe_single_anchor(
 
     udp_handle.await??;
 
-    resp_line.clear();
-    buf_reader.read_line(&mut resp_line).await?;
-    let receipt: AnchorReceipt = serde_json::from_str(resp_line.trim())?;
+    let receipt_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_PROVER_CLIENT_LINE_BYTES,
+        PROVER_CLIENT_IO_TIMEOUT,
+        "AnchorReceipt",
+    )
+    .await?;
+    let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
     receipt.verify(&anchor.public_key_hex)?;
     Ok(receipt)
 }

@@ -7,15 +7,18 @@ import unittest
 from pog_verifier import (
     EARTH_RADIUS_KM,
     HALF_CIRCUMFERENCE_KM,
+    HTTP_HEADER_POG_LEASE,
     LikelihoodObservation,
     SpatialLikelihoodConfig,
     TrustedNetwork,
     VerificationPolicy,
     compute_spatial_likelihood,
+    decode_lease_header,
     decode_proof_header,
     effective_outer_radius_km,
     validate_production_registry,
     verify_anchor_info_identity,
+    verify_coarse_jurisdiction_lease,
     verify_federated_proof,
     verify_proof,
     verify_signed_registry,
@@ -198,6 +201,87 @@ class TestPogVerifierPythonSDK(unittest.TestCase):
         ]
         s_sym = compute_spatial_likelihood(sym, SpatialLikelihoodConfig(grid_points=1200))
         self.assertGreaterEqual(len(s_sym.peaks), 2)
+
+    def test_v020_parity_rust_lease_overrides_and_country_exclusion(self):
+        self.assertEqual(HTTP_HEADER_POG_LEASE, "X-PoG-Lease")
+        fixture_path = pathlib.Path(__file__).resolve().parents[2] / "testdata" / "fixture.json"
+        fx = json.loads(fixture_path.read_text())
+        issuer_pk = fx["lease_issuer_pk_hex"]
+        lease_hdr = fx["honest_tokyo_lease_header"]
+        lease = decode_lease_header(lease_hdr)
+
+        ok, err = verify_coarse_jurisdiction_lease(
+            lease_hdr,
+            issuer_pk,
+            expected_prover_pk_hex=lease["prover_pk_hex"],
+            required_allowed_jurisdiction="JP-TOKYO",
+            required_excluded_region="CN",
+            require_hardware_attested=False,
+            now_unix_s=fx["now_unix_s"] + 10,
+            elapsed_monotonic_seconds=120,
+        )
+        self.assertTrue(ok, f"Rust-signed lease failed in Python: {err}")
+
+        # Adversarial rejections
+        self.assertFalse(verify_coarse_jurisdiction_lease(lease_hdr, "00" * 32, require_hardware_attested=False, now_unix_s=fx["now_unix_s"] + 10)[0])
+        tampered = copy.deepcopy(lease)
+        tampered["allowed_jurisdictions"].append("US-DC")
+        self.assertFalse(verify_coarse_jurisdiction_lease(tampered, issuer_pk, require_hardware_attested=False, now_unix_s=fx["now_unix_s"] + 10)[0])
+        self.assertFalse(verify_coarse_jurisdiction_lease(lease_hdr, issuer_pk, require_hardware_attested=False, now_unix_s=fx["now_unix_s"] + 4000)[0])
+        self.assertFalse(verify_coarse_jurisdiction_lease(lease_hdr, issuer_pk, require_hardware_attested=False, now_unix_s=fx["now_unix_s"] + 10, elapsed_monotonic_seconds=3601)[0])
+        self.assertFalse(verify_coarse_jurisdiction_lease(lease_hdr, issuer_pk, require_hardware_attested=False, required_excluded_region="IR", now_unix_s=fx["now_unix_s"] + 10)[0])
+
+        # Verifier-owned expected_target_location & max_allowed_radius_km
+        wrong_target = verify_proof(
+            fx["honest_tokyo_header"],
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                expected_target_location={"lat": 51.5074, "lon": -0.1278},
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(wrong_target.overall_valid)
+        self.assertEqual(wrong_target.effective_target_location["lat"], 51.5074)
+
+        tight_cap = verify_proof(
+            fx["honest_tokyo_header"],
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                max_allowed_radius_km=1.0,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(tight_cap.overall_valid)
+        self.assertEqual(tight_cap.effective_required_radius_km, 1.0)
+
+        # Striking-distance anchor exclusion
+        honest_bundle = decode_proof_header(fx["honest_tokyo_header"])
+        first_anchor_id = honest_bundle["receipts"][0]["anchor_id"]
+        tagged_grid = copy.deepcopy(fx["grid"])
+        for a in tagged_grid["anchors"]:
+            a["country_code"] = "JP" if a["anchor_id"] == first_anchor_id else "US"
+        excl = verify_proof(
+            fx["honest_tokyo_header"],
+            tagged_grid,
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=2,
+                min_cloud_providers=1,
+                excluded_anchor_countries=["JP"],
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertTrue(any("country JP" in u.reason for u in excl.unverified_receipts))
+        self.assertEqual(excl.distinct_countries, 1)
 
 
 if __name__ == "__main__":

@@ -6,9 +6,11 @@ on:
     branches: [main]
     paths:
       - 'infra/images/Dockerfile.llm-demo'
+      - 'config/public_anchors.json'
       - 'crates/pog-llm-demo/**'
-      - 'crates/pog-proto/src/cpu_inference.rs'
-      - 'crates/pog-tee/src/gcp_confidential_space.rs'
+      - 'crates/pog-proto/src/**'
+      - 'crates/pog-tee/src/**'
+      - 'crates/pog-geo/src/**'
       - '.github/workflows/publish-llm-demo-image.yml'
 
 permissions:

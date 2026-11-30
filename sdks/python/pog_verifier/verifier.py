@@ -29,6 +29,7 @@ HALF_CIRCUMFERENCE_KM = math.pi * EARTH_RADIUS_KM
 C_VACUUM_KM_PER_S = 299792.458
 C_FIBER_KM_PER_S = 204000.0
 HTTP_HEADER_POG_PROOF = "X-PoG-Proof"
+HTTP_HEADER_POG_LEASE = "X-PoG-Lease"
 
 Vec3 = tuple[float, float, float]
 
@@ -47,6 +48,11 @@ class VerificationPolicy:
     anchor_location_uncertainty_km: float = 35.0
     account_for_chord: bool = True
     account_for_wgs84_ellipsoid: bool = True
+    expected_target_location: dict[str, float] | None = None
+    max_allowed_radius_km: float | None = None
+    excluded_anchor_countries: list[str] = field(default_factory=list)
+    allowed_anchor_countries: list[str] | None = None
+    min_distinct_countries: int = 0
 
 
 @dataclass
@@ -91,6 +97,9 @@ class VerificationReport:
     proof_status: str = "verified"
     hardware_attested: bool = False
     unverified_receipts: list[UnverifiedReceipt] = field(default_factory=list)
+    distinct_countries: int = 0
+    effective_target_location: dict[str, float] = field(default_factory=dict)
+    effective_required_radius_km: float = 0.0
 
 
 @dataclass
@@ -416,6 +425,13 @@ def verify_proof(
     anchor_map = {a["anchor_id"]: a for a in grid["anchors"]}
     seen_anchors: set[str] = set()
     seen_clouds: set[str] = set()
+    seen_countries: set[str] = set()
+    excluded_cc = {c.strip().upper() for c in (pol.excluded_anchor_countries or []) if c.strip()}
+    allowed_cc = (
+        {c.strip().upper() for c in pol.allowed_anchor_countries if c.strip()}
+        if pol.allowed_anchor_countries
+        else None
+    )
     observed_ips: list[AnchorObservedIp] = []
     distinct_ip_set: set[str] = set()
     vac_disks: list[tuple[Vec3, float, float]] = []
@@ -445,6 +461,17 @@ def verify_proof(
                 unverified_receipts.append(UnverifiedReceipt(aid, msg))
                 failures.append(msg)
                 continue
+        anchor_cc = str(a.get("country_code") or "").strip().upper()
+        if anchor_cc and anchor_cc in excluded_cc:
+            unverified_receipts.append(
+                UnverifiedReceipt(aid, f"anchor {aid} (country {anchor_cc}) excluded by verifier striking-distance policy")
+            )
+            continue
+        if allowed_cc is not None and (not anchor_cc or anchor_cc not in allowed_cc):
+            unverified_receipts.append(
+                UnverifiedReceipt(aid, f"anchor {aid} (country {anchor_cc or 'unknown'}) not in verifier allowed_anchor_countries")
+            )
+            continue
         digest = receipt_signing_digest(r)
         if not verify_ed25519(
             bytes.fromhex(a["public_key_hex"]),
@@ -473,6 +500,8 @@ def verify_proof(
             continue
 
         seen_clouds.add(a["cloud_provider"])
+        if anchor_cc:
+            seen_countries.add(anchor_cc)
         obs_ip = str(r["prover_observed_ip"])
         distinct_ip_set.add(obs_ip)
         observed_ips.append(
@@ -500,9 +529,13 @@ def verify_proof(
         failures.append(f"insufficient verified anchors: {len(vac_disks)} < {pol.min_anchors}")
     if len(seen_clouds) < pol.min_cloud_providers:
         failures.append(f"insufficient clouds: {len(seen_clouds)} < {pol.min_cloud_providers}")
+    if pol.min_distinct_countries > 0 and len(seen_countries) < pol.min_distinct_countries:
+        failures.append(f"insufficient distinct countries: {len(seen_countries)} < {pol.min_distinct_countries}")
 
-    target = bundle["target_location"]
+    target = pol.expected_target_location if pol.expected_target_location is not None else bundle["target_location"]
     req_km = float(bundle["required_radius_km"])
+    if pol.max_allowed_radius_km is not None and pol.max_allowed_radius_km > 0:
+        req_km = min(req_km, float(pol.max_allowed_radius_km))
     t1a = _solve_byzantine_core(vac_disks, pol.max_byzantine, target, req_km)
     t1b = _solve_byzantine_core(fib_disks, pol.max_byzantine, target, req_km)
     t2 = _solve_byzantine_core(cal_disks, pol.max_byzantine, target, req_km)
@@ -513,7 +546,11 @@ def verify_proof(
             f"enforced tier ({pol.enforce_tier}) failed: {enforced.proven_max_radius_km:.1f} km > {req_km:.1f} km"
         )
 
-    if len(vac_disks) < pol.min_anchors or len(seen_clouds) < pol.min_cloud_providers:
+    if (
+        len(vac_disks) < pol.min_anchors
+        or len(seen_clouds) < pol.min_cloud_providers
+        or (pol.min_distinct_countries > 0 and len(seen_countries) < pol.min_distinct_countries)
+    ):
         proof_status = "insufficient_verified_anchors"
     elif not t1a.feasible:
         proof_status = "inconsistent_measurements"
@@ -544,7 +581,103 @@ def verify_proof(
         proof_status=proof_status,
         hardware_attested=bool(prover_is_hw and all_anchors_hw and len(vac_disks) > 0),
         unverified_receipts=unverified_receipts,
+        distinct_countries=len(seen_countries),
+        effective_target_location=target,
+        effective_required_radius_km=req_km,
     )
+
+
+def decode_lease_header(header_value: str) -> dict[str, Any]:
+    s = header_value.strip()
+    pad = "=" * ((4 - len(s) % 4) % 4)
+    raw = base64.urlsafe_b64decode(s + pad)
+    return json.loads(raw.decode("utf-8"))
+
+
+def coarse_jurisdiction_lease_digest(lease: dict[str, Any]) -> bytes:
+    """Exact canonical SHA-256 digest matching `pog_proto::CoarseJurisdictionLease::signing_digest()`."""
+    h = hashlib.sha256()
+    h.update(b"pog-coarse-jurisdiction-lease-v1")
+    h.update(bytes([int(lease["version"]) & 0xFF]))
+    h.update(str(lease["lease_id"]).encode("utf-8"))
+    h.update(b"|")
+    h.update(str(lease["issuer_network_id"]).encode("utf-8"))
+    h.update(b"|")
+    h.update(str(lease["issuer_public_key_hex"]).lower().encode("utf-8"))
+    h.update(b"|")
+    h.update(str(lease["prover_pk_hex"]).lower().encode("utf-8"))
+    h.update(b"|")
+    gpu_uuid = lease.get("gpu_uuid")
+    if gpu_uuid:
+        h.update(str(gpu_uuid).encode("utf-8"))
+    h.update(b"|")
+    h.update(str(lease["workload_measurement_hex"]).lower().encode("utf-8"))
+    h.update(b"|")
+    allowed = list(lease.get("allowed_jurisdictions") or [])
+    h.update(struct.pack("<I", len(allowed)))
+    for j in allowed:
+        h.update(str(j).encode("utf-8"))
+        h.update(b",")
+    excluded = list(lease.get("excluded_restricted_regions") or [])
+    h.update(struct.pack("<I", len(excluded)))
+    for r in excluded:
+        h.update(str(r).encode("utf-8"))
+        h.update(b",")
+    h.update(str(lease["bound_tier"]).encode("utf-8"))
+    h.update(bytes([1 if lease.get("hardware_attested") else 0]))
+    h.update(struct.pack("<Q", int(lease["distinct_clouds"])))
+    h.update(struct.pack("<Q", int(lease["distinct_countries"])))
+    h.update(struct.pack("<Q", int(lease["verified_anchor_count"])))
+    h.update(str(lease["proof_bundle_hash_hex"]).lower().encode("utf-8"))
+    h.update(struct.pack("<Q", int(lease["issued_at_unix_s"])))
+    h.update(struct.pack("<Q", int(lease["expires_at_unix_s"])))
+    h.update(struct.pack("<Q", int(lease["max_monotonic_lease_seconds"])))
+    return h.digest()
+
+
+def verify_coarse_jurisdiction_lease(
+    lease_or_header: dict[str, Any] | str,
+    pinned_issuer_public_key_hex: str,
+    expected_prover_pk_hex: str | None = None,
+    required_allowed_jurisdiction: str | None = None,
+    required_excluded_region: str | None = None,
+    require_hardware_attested: bool = True,
+    now_unix_s: int | None = None,
+    elapsed_monotonic_seconds: int | None = None,
+) -> tuple[bool, str | None]:
+    lease = decode_lease_header(lease_or_header) if isinstance(lease_or_header, str) else lease_or_header
+    now = int(time.time()) if now_unix_s is None else now_unix_s
+    if str(lease["issuer_public_key_hex"]).lower() != pinned_issuer_public_key_hex.lower():
+        return False, "lease issuer_public_key_hex does not match pinned issuer key"
+    ok = verify_ed25519(
+        bytes.fromhex(pinned_issuer_public_key_hex),
+        coarse_jurisdiction_lease_digest(lease),
+        bytes.fromhex(lease["issuer_signature_hex"]),
+    )
+    if not ok:
+        return False, "lease signature invalid"
+    if require_hardware_attested and not lease.get("hardware_attested"):
+        return False, "lease is not backed by hardware-attested TEE proof"
+    if expected_prover_pk_hex and str(lease["prover_pk_hex"]).lower() != expected_prover_pk_hex.lower():
+        return False, "lease prover_pk_hex mismatch"
+    if now > int(lease["expires_at_unix_s"]):
+        return False, f"lease expired ({now} > {int(lease['expires_at_unix_s'])})"
+    if int(lease["issued_at_unix_s"]) > now + 300:
+        return False, "lease issued_at_unix_s is too far in the future"
+    if elapsed_monotonic_seconds is not None and elapsed_monotonic_seconds > int(lease["max_monotonic_lease_seconds"]):
+        return (
+            False,
+            f"on-chip monotonic lease expired ({elapsed_monotonic_seconds}s > max {int(lease['max_monotonic_lease_seconds'])}s): region lock triggered",
+        )
+    if required_allowed_jurisdiction and not any(
+        str(j).lower() == required_allowed_jurisdiction.lower() for j in (lease.get("allowed_jurisdictions") or [])
+    ):
+        return False, f"lease does not attest allowed jurisdiction '{required_allowed_jurisdiction}'"
+    if required_excluded_region and not any(
+        str(r).lower() == required_excluded_region.lower() for r in (lease.get("excluded_restricted_regions") or [])
+    ):
+        return False, f"lease does not attest exclusion from restricted region '{required_excluded_region}'"
+    return True, None
 
 
 def signed_registry_digest(reg: dict[str, Any]) -> bytes:

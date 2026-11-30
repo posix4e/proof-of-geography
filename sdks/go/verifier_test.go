@@ -15,6 +15,8 @@ type sdkFixture struct {
 	Grid                   AnchorGrid `json:"grid"`
 	HonestTokyoHeader      string     `json:"honest_tokyo_header"`
 	SpoofedSingaporeHeader string     `json:"spoofed_singapore_header"`
+	LeaseIssuerPKHex       string     `json:"lease_issuer_pk_hex"`
+	HonestTokyoLeaseHeader string     `json:"honest_tokyo_lease_header"`
 }
 
 func makeSignedReg(t *testing.T, netID, op string, grid AnchorGrid, now uint64) (SignedNetworkRegistry, string) {
@@ -224,5 +226,115 @@ func TestGeometryRegressions(t *testing.T) {
 	}, cfg, VerificationPolicy{})
 	if len(sym.Peaks) < 2 {
 		t.Fatalf("expected >=2 symmetric peaks, got %d", len(sym.Peaks))
+	}
+}
+
+func TestV020ParityRustLeaseOverridesAndCountryExclusion(t *testing.T) {
+	if HTTPHeaderPoGLease != "X-PoG-Lease" {
+		t.Fatalf("unexpected lease header: %s", HTTPHeaderPoGLease)
+	}
+	raw, err := os.ReadFile("../testdata/fixture.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fx sdkFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	lease, err := DecodeLeaseHeader(fx.HonestTokyoLeaseHeader)
+	if err != nil {
+		t.Fatalf("decode lease header: %v", err)
+	}
+	monoOk := uint64(120)
+	if err := VerifyCoarseJurisdictionLease(lease, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		ExpectedProverPKHex:         lease.ProverPKHex,
+		RequiredAllowedJurisdiction: "JP-TOKYO",
+		RequiredExcludedRegion:      "CN",
+		RequireHardwareAttested:     false,
+		NowUnixS:                    fx.NowUnixS + 10,
+		ElapsedMonotonicSeconds:     &monoOk,
+	}); err != nil {
+		t.Fatalf("expected valid Rust-signed lease in Go, got: %v", err)
+	}
+
+	// Adversarial lease checks
+	if err := VerifyCoarseJurisdictionLease(lease, "0000000000000000000000000000000000000000000000000000000000000000", LeaseVerificationOptions{
+		NowUnixS: fx.NowUnixS + 10,
+	}); err == nil {
+		t.Fatalf("expected wrong issuer rejection")
+	}
+	tampered := lease
+	tampered.AllowedJurisdictions = append([]string(nil), lease.AllowedJurisdictions...)
+	tampered.AllowedJurisdictions = append(tampered.AllowedJurisdictions, "US-DC")
+	if err := VerifyCoarseJurisdictionLease(tampered, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		NowUnixS: fx.NowUnixS + 10,
+	}); err == nil {
+		t.Fatalf("expected tampered lease rejection")
+	}
+	if err := VerifyCoarseJurisdictionLease(lease, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		NowUnixS: fx.NowUnixS + 4000,
+	}); err == nil {
+		t.Fatalf("expected expired wall clock rejection")
+	}
+	monoExp := uint64(3601)
+	if err := VerifyCoarseJurisdictionLease(lease, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		NowUnixS:                fx.NowUnixS + 10,
+		ElapsedMonotonicSeconds: &monoExp,
+	}); err == nil {
+		t.Fatalf("expected expired monotonic lease rejection")
+	}
+	if err := VerifyCoarseJurisdictionLease(lease, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		NowUnixS:               fx.NowUnixS + 10,
+		RequiredExcludedRegion: "IR",
+	}); err == nil {
+		t.Fatalf("expected missing excluded region rejection")
+	}
+
+	bundle, err := DecodeProofHeader(fx.HonestTokyoHeader)
+	if err != nil {
+		t.Fatalf("decode proof header: %v", err)
+	}
+	london := LatLon{Lat: 51.5074, Lon: -0.1278}
+	wrongTarget := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:       true,
+		MaxByzantine:           1,
+		MinAnchors:             5,
+		MinCloudProviders:      3,
+		ExpectedTargetLocation: &london,
+	}, fx.NowUnixS)
+	if wrongTarget.OverallValid {
+		t.Fatalf("expected verifier target override to reject Tokyo proof against London")
+	}
+	tightCap := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:   true,
+		MaxByzantine:       1,
+		MinAnchors:         5,
+		MinCloudProviders:  3,
+		MaxAllowedRadiusKm: 1.0,
+	}, fx.NowUnixS)
+	if tightCap.OverallValid || tightCap.EffectiveRequiredRadiusKm != 1.0 {
+		t.Fatalf("expected maxAllowedRadiusKm=1.0 cap rejection")
+	}
+
+	tagged := fx.Grid
+	tagged.Anchors = make([]AnchorDescriptor, len(fx.Grid.Anchors))
+	copy(tagged.Anchors, fx.Grid.Anchors)
+	firstAnchorID := bundle.Receipts[0].AnchorID
+	for i := range tagged.Anchors {
+		if tagged.Anchors[i].AnchorID == firstAnchorID {
+			tagged.Anchors[i].CountryCode = "JP"
+		} else {
+			tagged.Anchors[i].CountryCode = "US"
+		}
+	}
+	excl := VerifyProof(bundle, tagged, VerificationPolicy{
+		AllowSoftwareDev:        true,
+		MaxByzantine:            1,
+		MinAnchors:              2,
+		MinCloudProviders:       1,
+		ExcludedAnchorCountries: []string{"JP"},
+	}, fx.NowUnixS)
+	if excl.DistinctCountries != 1 || len(excl.UnverifiedReceipts) == 0 {
+		t.Fatalf("expected JP exclusion to record unverified receipts and leave 1 country, got countries=%d unverified=%d", excl.DistinctCountries, len(excl.UnverifiedReceipts))
 	}
 }

@@ -4,13 +4,16 @@ import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   HALF_CIRCUMFERENCE_KM,
+  HTTP_HEADER_POG_LEASE,
   computeSpatialLikelihood,
+  decodeLeaseHeader,
   decodeProofHeader,
   effectiveOuterRadiusKm,
   signedRegistryDigest,
   solveByzantineCoreFromDisks,
   validateProductionRegistry,
   verifyAnchorInfoIdentity,
+  verifyCoarseJurisdictionLease,
   verifyFederatedProof,
   verifyProof,
   verifySignedRegistry,
@@ -251,4 +254,119 @@ test("correlated spatial likelihood surface: shared-path deweighting & multi-pea
     { gridPoints: 1200 }
   );
   assert.ok(sym.peaks.length >= 2);
+});
+
+test("v0.2.0 parity: Rust-signed X-PoG-Lease cross-verification, verifier overrides & striking-distance exclusion", () => {
+  assert.equal(HTTP_HEADER_POG_LEASE, "X-PoG-Lease");
+  const fixture = JSON.parse(readFileSync("../testdata/fixture.json", "utf8"));
+  const issuerPk: string = fixture.lease_issuer_pk_hex;
+  const leaseHeader: string = fixture.honest_tokyo_lease_header;
+  const lease = decodeLeaseHeader(leaseHeader);
+
+  // 1. Valid Rust-signed X-PoG-Lease passes with monotonic clock & jurisdiction checks
+  assert.equal(
+    verifyCoarseJurisdictionLease(leaseHeader, issuerPk, {
+      expectedProverPkHex: lease.prover_pk_hex,
+      requiredAllowedJurisdiction: "JP-TOKYO",
+      requiredExcludedRegion: "CN",
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+      elapsedMonotonicSeconds: 120,
+    }).valid,
+    true
+  );
+
+  // 2. Adversarial lease rejections: wrong issuer, tampered payload, wall expiry, monotonic expiry, missing exclusion
+  assert.equal(
+    verifyCoarseJurisdictionLease(leaseHeader, "00".repeat(32), {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+    }).valid,
+    false
+  );
+  const tamperedLease = structuredClone(lease);
+  tamperedLease.allowed_jurisdictions.push("US-DC");
+  assert.equal(
+    verifyCoarseJurisdictionLease(tamperedLease, issuerPk, {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+    }).valid,
+    false
+  );
+  assert.equal(
+    verifyCoarseJurisdictionLease(leaseHeader, issuerPk, {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 4000,
+    }).valid,
+    false
+  );
+  assert.equal(
+    verifyCoarseJurisdictionLease(leaseHeader, issuerPk, {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+      elapsedMonotonicSeconds: 3601,
+    }).valid,
+    false
+  );
+  assert.equal(
+    verifyCoarseJurisdictionLease(leaseHeader, issuerPk, {
+      requireHardwareAttested: false,
+      requiredExcludedRegion: "IR",
+      nowUnixS: fixture.now_unix_s + 10,
+    }).valid,
+    false
+  );
+
+  // 3. Verifier-owned target override & maxAllowedRadiusKm cap
+  const wrongTarget = verifyProof(
+    fixture.honest_tokyo_header,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      expectedTargetLocation: { lat: 51.5074, lon: -0.1278 }, // London != Tokyo
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(wrongTarget.overallValid, false);
+  assert.equal(wrongTarget.effectiveTargetLocation.lat, 51.5074);
+
+  const tightCap = verifyProof(
+    fixture.honest_tokyo_header,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      maxAllowedRadiusKm: 1.0,
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(tightCap.overallValid, false);
+  assert.equal(tightCap.effectiveRequiredRadiusKm, 1.0);
+
+  // 4. Striking-distance country exclusion removes matching anchors cleanly
+  const honestBundle = decodeProofHeader(fixture.honest_tokyo_header);
+  const firstAnchorId = honestBundle.receipts[0].anchor_id;
+  const taggedGrid = structuredClone(fixture.grid);
+  for (const a of taggedGrid.anchors) {
+    a.country_code = a.anchor_id === firstAnchorId ? "JP" : "US";
+  }
+  const exclJp = verifyProof(
+    fixture.honest_tokyo_header,
+    taggedGrid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 2,
+      minCloudProviders: 1,
+      excludedAnchorCountries: ["JP"],
+    },
+    fixture.now_unix_s
+  );
+  assert.ok(exclJp.unverifiedReceipts.some((u) => u.reason.includes("country JP")));
+  assert.equal(exclJp.distinctCountries, 1);
 });

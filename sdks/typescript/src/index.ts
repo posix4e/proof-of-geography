@@ -6,6 +6,7 @@ export const HALF_CIRCUMFERENCE_KM = Math.PI * EARTH_RADIUS_KM;
 export const C_VACUUM_KM_PER_S = 299792.458;
 export const C_FIBER_KM_PER_S = 204000.0;
 export const HTTP_HEADER_POG_PROOF = "X-PoG-Proof";
+export const HTTP_HEADER_POG_LEASE = "X-PoG-Lease";
 
 export interface LatLon {
   lat: number;
@@ -25,6 +26,7 @@ export interface AnchorDescriptor {
   cloud_provider: string;
   region: string;
   city: string;
+  country_code?: string | null;
   tee_vendor?: "AmdSevSnp" | "IntelTdx" | "AwsNitro" | "SoftwareDev";
   location: LatLon;
   endpoint_tcp?: string;
@@ -145,6 +147,11 @@ export interface VerificationPolicy {
   anchorLocationUncertaintyKm?: number;
   accountForChord?: boolean;
   accountForWgs84Ellipsoid?: boolean;
+  expectedTargetLocation?: LatLon;
+  maxAllowedRadiusKm?: number;
+  excludedAnchorCountries?: string[];
+  allowedAnchorCountries?: string[];
+  minDistinctCountries?: number;
 }
 
 export interface CoreResult {
@@ -169,6 +176,9 @@ export interface VerificationReport {
   failureReasons: string[];
   unverifiedReceipts: UnverifiedReceipt[];
   distinctClouds: number;
+  distinctCountries: number;
+  effectiveTargetLocation: LatLon;
+  effectiveRequiredRadiusKm: number;
   verifiedReceipts: number;
   proverPublicKeyHex: string;
   workloadMeasurementHex: string;
@@ -179,6 +189,37 @@ export interface VerificationReport {
   tier1aVacuum: CoreResult;
   tier1bFiber: CoreResult;
   tier2Calibrated: CoreResult;
+}
+
+export interface CoarseJurisdictionLease {
+  version: number;
+  lease_id: string;
+  issuer_network_id: string;
+  issuer_public_key_hex: string;
+  prover_pk_hex: string;
+  gpu_uuid?: string | null;
+  workload_measurement_hex: string;
+  allowed_jurisdictions: string[];
+  excluded_restricted_regions: string[];
+  bound_tier: string;
+  hardware_attested: boolean;
+  distinct_clouds: number;
+  distinct_countries: number;
+  verified_anchor_count: number;
+  proof_bundle_hash_hex: string;
+  issued_at_unix_s: number;
+  expires_at_unix_s: number;
+  max_monotonic_lease_seconds: number;
+  issuer_signature_hex: string;
+}
+
+export interface LeaseVerificationOptions {
+  expectedProverPkHex?: string;
+  requiredAllowedJurisdiction?: string;
+  requiredExcludedRegion?: string;
+  requireHardwareAttested?: boolean;
+  nowUnixS?: number;
+  elapsedMonotonicSeconds?: number;
 }
 
 export interface FederatedVerificationReport {
@@ -548,6 +589,13 @@ export function verifyProof(
   const anchorMap = new Map(grid.anchors.map((a) => [a.anchor_id, a]));
   const seenAnchors = new Set<string>();
   const seenClouds = new Set<string>();
+  const seenCountries = new Set<string>();
+  const excludedCountries = new Set((policy.excludedAnchorCountries ?? []).map((c) => c.trim().toUpperCase()));
+  const allowedCountries =
+    policy.allowedAnchorCountries && policy.allowedAnchorCountries.length > 0
+      ? new Set(policy.allowedAnchorCountries.map((c) => c.trim().toUpperCase()))
+      : null;
+  const minDistinctCountries = policy.minDistinctCountries ?? 0;
   const observedProverIps: AnchorObservedIp[] = [];
   const distinctIpSet = new Set<string>();
   const vacDisks: Disk[] = [];
@@ -580,6 +628,21 @@ export function verifyProof(
         continue;
       }
     }
+    const anchorCc = a.country_code ? a.country_code.trim().toUpperCase() : "";
+    if (anchorCc && excludedCountries.has(anchorCc)) {
+      unverifiedReceipts.push({
+        anchorId: r.anchor_id,
+        reason: `Anchor ${r.anchor_id} (country ${anchorCc}) excluded by verifier striking-distance policy`,
+      });
+      continue;
+    }
+    if (allowedCountries && (!anchorCc || !allowedCountries.has(anchorCc))) {
+      unverifiedReceipts.push({
+        anchorId: r.anchor_id,
+        reason: `Anchor ${r.anchor_id} (country ${anchorCc || "unknown"}) not in verifier allowedAnchorCountries`,
+      });
+      continue;
+    }
     const digest = receiptSigningDigest(r);
     if (!verifyEd25519(a.public_key_hex, digest, r.anchor_signature_hex)) {
       const msg = `Invalid Ed25519 signature or published key mismatch from ${r.anchor_id}`;
@@ -606,6 +669,7 @@ export function verifyProof(
       continue;
     }
     seenClouds.add(a.cloud_provider);
+    if (anchorCc) seenCountries.add(anchorCc);
     distinctIpSet.add(r.prover_observed_ip);
     observedProverIps.push({
       anchorId: r.anchor_id,
@@ -626,21 +690,34 @@ export function verifyProof(
 
   if (vacDisks.length < minAnchors) failures.push(`Insufficient verified anchors: ${vacDisks.length} < ${minAnchors}`);
   if (seenClouds.size < minClouds) failures.push(`Insufficient clouds: ${seenClouds.size} < ${minClouds}`);
+  if (minDistinctCountries > 0 && seenCountries.size < minDistinctCountries) {
+    failures.push(`Insufficient distinct countries: ${seenCountries.size} < ${minDistinctCountries}`);
+  }
 
-  const tier1aVacuum = solveByzantineCore(vacDisks, maxByzantine, bundle.target_location, bundle.required_radius_km);
-  const tier1bFiber = solveByzantineCore(fibDisks, maxByzantine, bundle.target_location, bundle.required_radius_km);
-  const tier2Calibrated = solveByzantineCore(calDisks, maxByzantine, bundle.target_location, bundle.required_radius_km);
+  const effectiveTarget = policy.expectedTargetLocation ?? bundle.target_location;
+  const effectiveRequiredRadiusKm =
+    policy.maxAllowedRadiusKm !== undefined && policy.maxAllowedRadiusKm > 0
+      ? Math.min(bundle.required_radius_km, policy.maxAllowedRadiusKm)
+      : bundle.required_radius_km;
+
+  const tier1aVacuum = solveByzantineCore(vacDisks, maxByzantine, effectiveTarget, effectiveRequiredRadiusKm);
+  const tier1bFiber = solveByzantineCore(fibDisks, maxByzantine, effectiveTarget, effectiveRequiredRadiusKm);
+  const tier2Calibrated = solveByzantineCore(calDisks, maxByzantine, effectiveTarget, effectiveRequiredRadiusKm);
 
   const enforced =
     enforceTier === "vacuum" ? tier1aVacuum : enforceTier === "fiber" ? tier1bFiber : tier2Calibrated;
   if (vacDisks.length > 0 && !enforced.containedWithinTarget) {
     failures.push(
-      `Enforced tier (${enforceTier}) failed: ${enforced.provenMaxRadiusKm.toFixed(1)} km > ${bundle.required_radius_km} km`
+      `Enforced tier (${enforceTier}) failed: ${enforced.provenMaxRadiusKm.toFixed(1)} km > ${effectiveRequiredRadiusKm} km`
     );
   }
 
   let proofStatus: VerificationReport["proofStatus"] = "verified";
-  if (vacDisks.length < minAnchors || seenClouds.size < minClouds) {
+  if (
+    vacDisks.length < minAnchors ||
+    seenClouds.size < minClouds ||
+    (minDistinctCountries > 0 && seenCountries.size < minDistinctCountries)
+  ) {
     proofStatus = "insufficient_verified_anchors";
   } else if (!tier1aVacuum.feasible) {
     proofStatus = "inconsistent_measurements";
@@ -660,6 +737,9 @@ export function verifyProof(
     failureReasons: failures,
     unverifiedReceipts,
     distinctClouds: seenClouds.size,
+    distinctCountries: seenCountries.size,
+    effectiveTargetLocation: effectiveTarget,
+    effectiveRequiredRadiusKm,
     verifiedReceipts: vacDisks.length,
     proverPublicKeyHex: q.public_key_hex,
     workloadMeasurementHex: q.workload_measurement_hex,
@@ -671,6 +751,108 @@ export function verifyProof(
     tier1bFiber,
     tier2Calibrated,
   };
+}
+
+export function decodeLeaseHeader(headerValue: string): CoarseJurisdictionLease {
+  const jsonStr = Buffer.from(headerValue.trim(), "base64url").toString("utf8");
+  return JSON.parse(jsonStr) as CoarseJurisdictionLease;
+}
+
+export function coarseJurisdictionLeaseDigest(lease: CoarseJurisdictionLease): Buffer {
+  const h = createHash("sha256");
+  const u32le = (n: number): Buffer => {
+    const b = Buffer.alloc(4);
+    b.writeUInt32LE(n >>> 0, 0);
+    return b;
+  };
+  const u64le = (n: number): Buffer => {
+    const b = Buffer.alloc(8);
+    b.writeBigUInt64LE(BigInt(n), 0);
+    return b;
+  };
+  h.update("pog-coarse-jurisdiction-lease-v1");
+  h.update(Buffer.from([lease.version & 0xff]));
+  h.update(lease.lease_id);
+  h.update("|");
+  h.update(lease.issuer_network_id);
+  h.update("|");
+  h.update(lease.issuer_public_key_hex.toLowerCase());
+  h.update("|");
+  h.update(lease.prover_pk_hex.toLowerCase());
+  h.update("|");
+  if (lease.gpu_uuid) h.update(lease.gpu_uuid);
+  h.update("|");
+  h.update(lease.workload_measurement_hex.toLowerCase());
+  h.update("|");
+  h.update(u32le(lease.allowed_jurisdictions.length));
+  for (const j of lease.allowed_jurisdictions) {
+    h.update(j);
+    h.update(",");
+  }
+  h.update(u32le(lease.excluded_restricted_regions.length));
+  for (const r of lease.excluded_restricted_regions) {
+    h.update(r);
+    h.update(",");
+  }
+  h.update(lease.bound_tier);
+  h.update(Buffer.from([lease.hardware_attested ? 1 : 0]));
+  h.update(u64le(lease.distinct_clouds));
+  h.update(u64le(lease.distinct_countries));
+  h.update(u64le(lease.verified_anchor_count));
+  h.update(lease.proof_bundle_hash_hex.toLowerCase());
+  h.update(u64le(lease.issued_at_unix_s));
+  h.update(u64le(lease.expires_at_unix_s));
+  h.update(u64le(lease.max_monotonic_lease_seconds));
+  return h.digest();
+}
+
+export function verifyCoarseJurisdictionLease(
+  leaseOrHeader: CoarseJurisdictionLease | string,
+  pinnedIssuerPublicKeyHex: string,
+  opts: LeaseVerificationOptions = {}
+): { valid: boolean; error?: string } {
+  const lease = typeof leaseOrHeader === "string" ? decodeLeaseHeader(leaseOrHeader) : leaseOrHeader;
+  const nowUnixS = opts.nowUnixS ?? Math.floor(Date.now() / 1000);
+  if (lease.issuer_public_key_hex.toLowerCase() !== pinnedIssuerPublicKeyHex.toLowerCase()) {
+    return { valid: false, error: "lease issuer_public_key_hex does not match pinned issuer key" };
+  }
+  if (!verifyEd25519(pinnedIssuerPublicKeyHex, coarseJurisdictionLeaseDigest(lease), lease.issuer_signature_hex)) {
+    return { valid: false, error: "lease signature invalid" };
+  }
+  if (opts.requireHardwareAttested && !lease.hardware_attested) {
+    return { valid: false, error: "lease is not backed by hardware-attested TEE proof" };
+  }
+  if (opts.expectedProverPkHex && lease.prover_pk_hex.toLowerCase() !== opts.expectedProverPkHex.toLowerCase()) {
+    return { valid: false, error: "lease prover_pk_hex mismatch" };
+  }
+  if (nowUnixS > lease.expires_at_unix_s) {
+    return { valid: false, error: `lease expired (${nowUnixS} > ${lease.expires_at_unix_s})` };
+  }
+  if (lease.issued_at_unix_s > nowUnixS + 300) {
+    return { valid: false, error: "lease issued_at_unix_s is too far in the future" };
+  }
+  if (
+    opts.elapsedMonotonicSeconds !== undefined &&
+    opts.elapsedMonotonicSeconds > lease.max_monotonic_lease_seconds
+  ) {
+    return {
+      valid: false,
+      error: `on-chip monotonic lease expired (${opts.elapsedMonotonicSeconds}s > max ${lease.max_monotonic_lease_seconds}s): region lock triggered`,
+    };
+  }
+  if (
+    opts.requiredAllowedJurisdiction &&
+    !lease.allowed_jurisdictions.some((j) => j.toLowerCase() === opts.requiredAllowedJurisdiction!.toLowerCase())
+  ) {
+    return { valid: false, error: `lease does not attest allowed jurisdiction '${opts.requiredAllowedJurisdiction}'` };
+  }
+  if (
+    opts.requiredExcludedRegion &&
+    !lease.excluded_restricted_regions.some((r) => r.toLowerCase() === opts.requiredExcludedRegion!.toLowerCase())
+  ) {
+    return { valid: false, error: `lease does not attest exclusion from restricted region '${opts.requiredExcludedRegion}'` };
+  }
+  return { valid: true };
 }
 
 export function signedRegistryDigest(reg: SignedNetworkRegistry): Buffer {

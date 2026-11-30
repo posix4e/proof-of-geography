@@ -229,7 +229,11 @@ fn resolve_verified_endorsement(
     live_pk_hex: &str,
     now_unix_s: u64,
 ) -> (Option<AnchorEndorsement>, &'static str) {
-    if let Some(ref mem_cert) = *state.in_memory_endorsement.read().unwrap() {
+    if let Some(ref mem_cert) = *state
+        .in_memory_endorsement
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+    {
         let (ok_cert, status) = validate_endorsement_cert(
             mem_cert.clone(),
             effective_anchor_id,
@@ -574,7 +578,10 @@ async fn main() -> Result<()> {
     loop {
         let (stream, peer_addr) = listener.accept().await?;
         let allowed = {
-            let mut rl = state.rate_limiter.lock().unwrap();
+            let mut rl = state
+                .rate_limiter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             rl.check_and_record(peer_addr.ip())
         };
         if !allowed {
@@ -847,7 +854,7 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
                     let aid = aid_c.clone();
                     async move {
                         {
-                            let guard = cache.read().unwrap();
+                            let guard = cache.read().unwrap_or_else(|e| e.into_inner());
                             if let Some(ref c) = *guard {
                                 if c.generated_at.elapsed() < INFO_CACHE_TTL {
                                     return Ok::<_, StatusCode>(Json(c.payload.clone()));
@@ -882,7 +889,7 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map_err(|_| StatusCode::BAD_GATEWAY)?;
-                        *cache.write().unwrap() = Some(CachedInfo {
+                        *cache.write().unwrap_or_else(|e| e.into_inner()) = Some(CachedInfo {
                             generated_at: Instant::now(),
                             payload: res.clone(),
                         });
@@ -948,7 +955,11 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
     let listener = TcpListener::bind(args.tcp_listen).await?;
     loop {
         let (stream, peer_addr) = listener.accept().await?;
-        if !rl.lock().unwrap().check_and_record(peer_addr.ip()) {
+        if !rl
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check_and_record(peer_addr.ip())
+        {
             drop(stream);
             continue;
         }
@@ -1311,8 +1322,14 @@ async fn anchor_post_endorsement_handler(
             Json(serde_json::json!({ "error": format!("endorsement rejected: {status}") })),
         ));
     };
-    *state.in_memory_endorsement.write().unwrap() = Some(verified_cert);
-    *state.info_cache.write().unwrap() = None;
+    *state
+        .in_memory_endorsement
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(verified_cert);
+    *state
+        .info_cache
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
     info!(anchor = %state.anchor_id, "Accepted root-signed zero-SSH in-RAM AnchorEndorsement");
     Ok(Json(serde_json::json!({
         "status": "endorsed",
@@ -1325,7 +1342,7 @@ async fn anchor_info_handler(
     AxumState(state): AxumState<Arc<AnchorState>>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     {
-        let guard = state.info_cache.read().unwrap();
+        let guard = state.info_cache.read().unwrap_or_else(|e| e.into_inner());
         if let Some(ref cached) = *guard {
             if cached.generated_at.elapsed() < INFO_CACHE_TTL {
                 return Ok(Json(cached.payload.clone()));
@@ -1335,7 +1352,7 @@ async fn anchor_info_handler(
 
     let nonce = format!("anchor-bootstrap-{}", Utc::now().timestamp() / 60);
     let payload = build_info_payload(&state, nonce);
-    let mut guard = state.info_cache.write().unwrap();
+    let mut guard = state.info_cache.write().unwrap_or_else(|e| e.into_inner());
     *guard = Some(CachedInfo {
         generated_at: Instant::now(),
         payload: payload.clone(),

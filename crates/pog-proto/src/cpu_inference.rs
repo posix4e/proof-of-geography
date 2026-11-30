@@ -1201,5 +1201,19 @@ mod tests {
             .geographic_failure_reasons
             .iter()
             .any(|s| s.contains("prover cannot count itself")));
+
+        // 9. When running on a 100% Hardware TEE Constellation with zero diagnostic SoftwareDev anchors,
+        //    diagnostic_anchor_count MUST be 0 and ZERO SoftwareDev diagnostic notes may be emitted!
+        let mut clean_ev = self_ev;
+        clean_ev.diagnostic_anchor_rtts.clear();
+        let r_clean = verify_cpu_inference_evidence(&clean_ev, &observed, &self_grid, &pol, now + 5).unwrap();
+        assert_eq!(r_clean.diagnostic_anchor_count, 0);
+        assert!(
+            !r_clean
+                .verification_notes
+                .iter()
+                .any(|n| n.contains("SoftwareDev")),
+            "must not emit SoftwareDev diagnostic note when diagnostic_anchor_rtts is empty"
+        );
     }
 }

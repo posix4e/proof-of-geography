@@ -339,7 +339,7 @@ enum NetworkAction {
     },
     /// Verify a published SignedNetworkRegistry JSON against a pinned operator root public key.
     VerifyRegistry {
-        #[arg(long)]
+        #[arg(long, alias = "registry")]
         signed_registry: PathBuf,
         #[arg(long)]
         pinned_root_pk: Option<String>,
@@ -352,7 +352,7 @@ enum NetworkAction {
     /// Verify a saved fresh `/attest?nonce=<64-hex>` JSON payload offline using the full Rust hardware TEE verifier
     /// (pinned AMD ARK, Intel SGX Root CA, AWS Nitro Root-G1 COSE_Sign1, Ed25519 PoP, operator endorsement, and expected measurements).
     VerifyAttest {
-        #[arg(long)]
+        #[arg(long, alias = "registry")]
         signed_registry: PathBuf,
         #[arg(long)]
         pinned_root_pk: String,
@@ -371,10 +371,10 @@ enum NetworkAction {
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
     },
-    /// Audit EVERY published Anchor live over HTTP `:7445` (`/attest?nonce=...` or `/info`), reporting configured / reachable / attested / proof_eligible separately.
+    /// Audit EVERY published Anchor concurrently live over HTTP `:7445` (`/attest?nonce=...` or `/info`), reporting configured / reachable / attested / proof_eligible separately.
     /// Exits non-zero if ANY production member fails key-match, endorsement, or hardware TEE verification!
     AuditLive {
-        #[arg(long)]
+        #[arg(long, alias = "registry")]
         signed_registry: PathBuf,
         #[arg(long)]
         pinned_root_pk: String,
@@ -382,6 +382,10 @@ enum NetworkAction {
         require_fresh_attest: bool,
         #[arg(long)]
         expected_measurement: Vec<String>,
+        #[arg(long)]
+        expected_pcr1: Vec<String>,
+        #[arg(long)]
+        expected_pcr2: Vec<String>,
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
     },
@@ -1815,11 +1819,37 @@ fn run_export_sdk_fixture(grid_path: &PathBuf, out: &PathBuf) -> Result<()> {
         },
     );
 
+    // Also export a real Rust-signed CoarseJurisdictionLease (X-PoG-Lease) so TS/Python/Go SDKs
+    // verify canonical lease digests and Ed25519 signatures byte-for-byte against Rust!
+    let lease_pol = VerificationPolicy {
+        tee_policy: AttestationPolicy::allow_dev_software(),
+        enforce_tier: BoundTier::Fiber,
+        ..VerificationPolicy::default()
+    };
+    let honest_rep = verify_proof_bundle(&honest_bundle, &grid, &lease_pol, now)?;
+    let lease_issuer_sk = SigningKey::from_bytes(&[0x42u8; 32]);
+    let lease_issuer_pk_hex = hex::encode(lease_issuer_sk.verifying_key().to_bytes());
+    let honest_lease = issue_coarse_jurisdiction_lease(
+        &honest_bundle,
+        &honest_rep,
+        &lease_issuer_sk,
+        "proofofgeography.com",
+        vec!["JP-TOKYO".to_string()],
+        vec!["CN".to_string(), "RU-KGD".to_string()],
+        "tier1b_fiber",
+        3600,
+        false,
+        now,
+    )?;
+
     let fixture = json!({
         "now_unix_s": now,
         "grid": grid,
         "honest_tokyo_header": honest_bundle.to_header_value()?,
-        "spoofed_singapore_header": spoof_bundle.to_header_value()?
+        "spoofed_singapore_header": spoof_bundle.to_header_value()?,
+        "lease_issuer_pk_hex": lease_issuer_pk_hex,
+        "honest_tokyo_lease": honest_lease,
+        "honest_tokyo_lease_header": honest_lease.to_header_value()?
     });
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
@@ -2028,6 +2058,31 @@ async fn run_probe_live(
     Ok(())
 }
 
+const MAX_CLI_LINE_BYTES: u64 = 64 * 1024;
+const MAX_CLI_HTTP_BYTES: u64 = 256 * 1024;
+
+async fn read_bounded_line_timeout<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: u64,
+    timeout: Duration,
+    label: &str,
+) -> Result<String> {
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        timeout,
+        tokio::io::AsyncReadExt::take(reader, max_bytes + 1).read_line(&mut line),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("{label} read timeout"))??;
+    if n == 0 {
+        anyhow::bail!("{label}: peer closed connection cleanly");
+    }
+    if n as u64 > max_bytes {
+        anyhow::bail!("{label}: line exceeded {max_bytes} byte cap");
+    }
+    Ok(line)
+}
+
 async fn live_probe_anchor(
     anchor: &AnchorDescriptor,
     udp_sock: UdpSocket,
@@ -2046,10 +2101,13 @@ async fn live_probe_anchor(
     writer.write_all(req_line.as_bytes()).await?;
     writer.flush().await?;
 
-    let mut resp_line = String::new();
-    tokio::time::timeout(Duration::from_secs(5), buf_reader.read_line(&mut resp_line))
-        .await
-        .map_err(|_| anyhow::anyhow!("Phase 1 read timeout"))??;
+    let resp_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_CLI_LINE_BYTES,
+        Duration::from_secs(5),
+        "Phase 1",
+    )
+    .await?;
     let init_resp: Phase1InitResponse = serde_json::from_str(resp_line.trim())?;
 
     let anchor_tee_policy =
@@ -2080,11 +2138,14 @@ async fn live_probe_anchor(
 
     udp_handle.await??;
 
-    resp_line.clear();
-    tokio::time::timeout(Duration::from_secs(5), buf_reader.read_line(&mut resp_line))
-        .await
-        .map_err(|_| anyhow::anyhow!("Receipt read timeout"))??;
-    let receipt: AnchorReceipt = serde_json::from_str(resp_line.trim())?;
+    let receipt_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_CLI_LINE_BYTES,
+        Duration::from_secs(5),
+        "Receipt",
+    )
+    .await?;
+    let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
     receipt.verify(&anchor.public_key_hex)?;
     Ok((receipt, anchor_tee_vendor))
 }
@@ -2596,6 +2657,21 @@ fn load_operator_key(path: &PathBuf) -> Result<SigningKey> {
     Ok(SigningKey::from_bytes(&arr))
 }
 
+fn decode_http_chunked(mut slice: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(pos) = slice.windows(2).position(|w| w == b"\r\n") {
+        let sz_str = std::str::from_utf8(&slice[..pos]).unwrap_or("").trim();
+        let sz = usize::from_str_radix(sz_str.split(';').next().unwrap_or(""), 16).unwrap_or(0);
+        slice = &slice[pos + 2..];
+        if sz == 0 || sz > slice.len() {
+            break;
+        }
+        out.extend_from_slice(&slice[..sz]);
+        slice = if slice.len() >= sz + 2 { &slice[sz + 2..] } else { &[] };
+    }
+    out
+}
+
 async fn fetch_http_json<T: serde::de::DeserializeOwned>(
     host_ip: &str,
     port: u16,
@@ -2611,12 +2687,16 @@ async fn fetch_http_json<T: serde::de::DeserializeOwned>(
     stream.write_all(req.as_bytes()).await?;
     stream.flush().await?;
     let mut raw = Vec::new();
+    let mut limited = tokio::io::AsyncReadExt::take(&mut stream, MAX_CLI_HTTP_BYTES + 1);
     tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut raw),
+        Duration::from_secs(6),
+        tokio::io::AsyncReadExt::read_to_end(&mut limited, &mut raw),
     )
     .await
     .map_err(|_| anyhow::anyhow!("read timeout from {addr}"))??;
+    if raw.len() as u64 > MAX_CLI_HTTP_BYTES {
+        anyhow::bail!("HTTP response from {addr}{path} exceeded {MAX_CLI_HTTP_BYTES} byte cap");
+    }
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -2625,8 +2705,16 @@ async fn fetch_http_json<T: serde::de::DeserializeOwned>(
     if !header_str.starts_with("HTTP/1.1 200") && !header_str.starts_with("HTTP/1.0 200") {
         anyhow::bail!("HTTP error from {addr}{path}: {}", header_str.lines().next().unwrap_or("unknown"));
     }
-    let body = &raw[split + 4..];
-    Ok(serde_json::from_slice(body)?)
+    let body_raw = &raw[split + 4..];
+    if header_str
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let decoded = decode_http_chunked(body_raw);
+        Ok(serde_json::from_slice(&decoded)?)
+    } else {
+        Ok(serde_json::from_slice(body_raw)?)
+    }
 }
 
 async fn fetch_http_info_json(host_ip: &str, port: u16) -> Result<AnchorLiveInfo> {
@@ -2824,6 +2912,8 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             pinned_root_pk,
             require_fresh_attest,
             expected_measurement,
+            expected_pcr1,
+            expected_pcr2,
             allow_dev_tee,
         } => {
             let signed: SignedNetworkRegistry =
@@ -2840,83 +2930,99 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                 AttestationPolicy::production()
             };
             tee_policy.allowed_measurements = expected_measurement;
+            tee_policy.allowed_pcr1 = expected_pcr1;
+            tee_policy.allowed_pcr2 = expected_pcr2;
+            let tee_policy = std::sync::Arc::new(tee_policy);
+            let pinned_root_arc = std::sync::Arc::new(pinned_root_pk);
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
 
-            let mut results: Vec<serde_json::Value> = Vec::new();
+            let mut handles = Vec::with_capacity(signed.grid.anchors.len());
+            for a in signed.grid.anchors.clone() {
+                let sem_c = std::sync::Arc::clone(&sem);
+                let pol_c = std::sync::Arc::clone(&tee_policy);
+                let root_c = std::sync::Arc::clone(&pinned_root_arc);
+                handles.push(tokio::spawn(async move {
+                    let _permit = sem_c.acquire().await.expect("semaphore open");
+                    let host = a.endpoint_tcp.split(':').next().unwrap_or("").to_string();
+                    if require_fresh_attest {
+                        let mut nonce = [0u8; 32];
+                        rand::RngCore::fill_bytes(&mut OsRng, &mut nonce);
+                        let nonce_hex = hex::encode(nonce);
+                        match fetch_http_attest_json(&host, 7445, &nonce_hex).await {
+                            Ok(resp) => {
+                                let r = verify_anchor_fresh_attestation(
+                                    &resp,
+                                    &a,
+                                    &root_c,
+                                    &nonce_hex,
+                                    &pol_c,
+                                    now,
+                                );
+                                let val = serde_json::to_value(&r).unwrap_or_default();
+                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.proof_eligible, val)
+                            }
+                            Err(e) => (
+                                false,
+                                false,
+                                false,
+                                false,
+                                json!({
+                                    "anchor_id": a.anchor_id,
+                                    "reachable": false,
+                                    "fresh_caller_nonce_verified": false,
+                                    "hardware_tee_attested": false,
+                                    "proof_eligible": false,
+                                    "failure_reasons": [format!("unreachable or /attest?nonce= failed: {e}")],
+                                }),
+                            ),
+                        }
+                    } else {
+                        match fetch_http_info_json(&host, 7445).await {
+                            Ok(info) => {
+                                let r = verify_anchor_info_identity(&info, &a, &root_c, &pol_c, now);
+                                let val = serde_json::to_value(&r).unwrap_or_default();
+                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.proof_eligible, val)
+                            }
+                            Err(e) => {
+                                let val = serde_json::to_value(pog_proto::AnchorIdentityAuditResult {
+                                    anchor_id: a.anchor_id.clone(),
+                                    configured: true,
+                                    reachable: false,
+                                    hardware_tee_attested: false,
+                                    key_matches_published_registry: false,
+                                    endorsement_matches_live_key: false,
+                                    endorsement_signature_valid: false,
+                                    proof_eligible: false,
+                                    failure_reasons: vec![format!("unreachable: {e}")],
+                                })
+                                .unwrap_or_default();
+                                (false, false, false, false, val)
+                            }
+                        }
+                    }
+                }));
+            }
+
+            let mut results: Vec<serde_json::Value> = Vec::with_capacity(handles.len());
             let mut reachable = 0usize;
             let mut attested = 0usize;
             let mut key_matched = 0usize;
             let mut proof_eligible = 0usize;
-
-            for a in &signed.grid.anchors {
-                let host = a.endpoint_tcp.split(':').next().unwrap_or("");
-                if require_fresh_attest {
-                    let mut nonce = [0u8; 32];
-                    rand::RngCore::fill_bytes(&mut OsRng, &mut nonce);
-                    let nonce_hex = hex::encode(nonce);
-                    match fetch_http_attest_json(host, 7445, &nonce_hex).await {
-                        Ok(resp) => {
-                            reachable += 1;
-                            let r = verify_anchor_fresh_attestation(
-                                &resp,
-                                a,
-                                &pinned_root_pk,
-                                &nonce_hex,
-                                &tee_policy,
-                                now,
-                            );
-                            if r.hardware_tee_attested {
-                                attested += 1;
-                            }
-                            if r.key_matches_published_registry {
-                                key_matched += 1;
-                            }
-                            if r.proof_eligible {
-                                proof_eligible += 1;
-                            }
-                            results.push(serde_json::to_value(r)?);
-                        }
-                        Err(e) => {
-                            results.push(json!({
-                                "anchor_id": a.anchor_id,
-                                "reachable": false,
-                                "fresh_caller_nonce_verified": false,
-                                "hardware_tee_attested": false,
-                                "proof_eligible": false,
-                                "failure_reasons": [format!("unreachable or /attest?nonce= failed: {e}")],
-                            }));
-                        }
-                    }
-                } else {
-                    match fetch_http_info_json(host, 7445).await {
-                        Ok(info) => {
-                            reachable += 1;
-                            let r = verify_anchor_info_identity(&info, a, &pinned_root_pk, &tee_policy, now);
-                            if r.hardware_tee_attested {
-                                attested += 1;
-                            }
-                            if r.key_matches_published_registry {
-                                key_matched += 1;
-                            }
-                            if r.proof_eligible {
-                                proof_eligible += 1;
-                            }
-                            results.push(serde_json::to_value(r)?);
-                        }
-                        Err(e) => {
-                            results.push(serde_json::to_value(pog_proto::AnchorIdentityAuditResult {
-                                anchor_id: a.anchor_id.clone(),
-                                configured: true,
-                                reachable: false,
-                                hardware_tee_attested: false,
-                                key_matches_published_registry: false,
-                                endorsement_matches_live_key: false,
-                                endorsement_signature_valid: false,
-                                proof_eligible: false,
-                                failure_reasons: vec![format!("unreachable: {e}")],
-                            })?);
-                        }
-                    }
+            for h in handles {
+                let (r_ok, a_ok, k_ok, p_ok, val) = h.await?;
+                if r_ok {
+                    reachable += 1;
                 }
+                if a_ok {
+                    attested += 1;
+                }
+                if k_ok {
+                    key_matched += 1;
+                }
+                if p_ok {
+                    proof_eligible += 1;
+                }
+                results.push(val);
             }
             let summary = json!({
                 "network_id": signed.network_id,

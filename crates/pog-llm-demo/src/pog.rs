@@ -19,8 +19,30 @@ use pog_proto::{
 use pog_tee::{TeeProvider, TeeVendor, WorkloadKeypair};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+
+const MAX_CLIENT_LINE_BYTES: u64 = 64 * 1024;
+const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn read_bounded_line_timeout<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: u64,
+    timeout: Duration,
+    label: &str,
+) -> Result<String> {
+    let mut line = String::new();
+    let n = tokio::time::timeout(timeout, reader.take(max_bytes + 1).read_line(&mut line))
+        .await
+        .map_err(|_| anyhow::anyhow!("{label} read timeout"))??;
+    if n == 0 {
+        anyhow::bail!("{label}: peer closed connection cleanly");
+    }
+    if n as u64 > max_bytes {
+        anyhow::bail!("{label}: line exceeded {max_bytes} byte cap");
+    }
+    Ok(line)
+}
 
 pub struct OutOfBandPogResult {
     /// Present ONLY when >= 1 real non-SoftwareDev hardware TEE anchor completed Phase 2 UDP!
@@ -66,13 +88,16 @@ pub async fn run_out_of_band_pog_refresh(
         None
     };
 
-    // 2. Separately measure diagnostic-only TCP/RTT observations to up to 10 closest diagnostic
-    //    anchors across distinct clouds so visitors can inspect transparent network latency
-    //    WITHOUT ever claiming hardware-proven geography!
+    // 2. Separately measure diagnostic-only TCP/RTT observations ONLY against explicitly
+    //    non-production / `SoftwareDev` / `diagnostic_only` anchors (NEVER wasting extra raw
+    //    TCP hits against production hardware TEEs or mislabeling them as SoftwareDev!).
     let mut candidates: Vec<&AnchorDescriptor> = grid
         .anchors
         .iter()
-        .filter(|a| !a.public_key_hex.eq_ignore_ascii_case(&pk_hex))
+        .filter(|a| {
+            (a.tee_vendor == TeeVendor::SoftwareDev || a.diagnostic_only)
+                && !a.public_key_hex.eq_ignore_ascii_case(&pk_hex)
+        })
         .collect();
     candidates.sort_by(|a, b| {
         a.location
@@ -247,8 +272,13 @@ async fn probe_single_anchor(
     writer.write_all(req_line.as_bytes()).await?;
     writer.flush().await?;
 
-    let mut resp_line = String::new();
-    buf_reader.read_line(&mut resp_line).await?;
+    let resp_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_CLIENT_LINE_BYTES,
+        CLIENT_IO_TIMEOUT,
+        "Phase1InitResponse",
+    )
+    .await?;
     let init_resp: Phase1InitResponse = serde_json::from_str(resp_line.trim())?;
 
     // Production hardware TEE Anchors strictly enforce AttestationPolicy::production()!
@@ -277,9 +307,35 @@ async fn probe_single_anchor(
     });
     udp_handle.await??;
 
-    resp_line.clear();
-    buf_reader.read_line(&mut resp_line).await?;
-    let receipt: AnchorReceipt = serde_json::from_str(resp_line.trim())?;
+    let receipt_line = read_bounded_line_timeout(
+        &mut buf_reader,
+        MAX_CLIENT_LINE_BYTES,
+        CLIENT_IO_TIMEOUT,
+        "AnchorReceipt",
+    )
+    .await?;
+    let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
     receipt.verify(&anchor.public_key_hex)?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_read_bounded_line_timeout_rejects_oversized_and_accepts_valid() {
+        let mut ok_reader = BufReader::new(&b"{\"ok\":true}\n"[..]);
+        let got = read_bounded_line_timeout(&mut ok_reader, 64, Duration::from_secs(1), "test")
+            .await
+            .unwrap();
+        assert_eq!(got.trim(), "{\"ok\":true}");
+
+        let oversized = [b'A'; 128];
+        let mut big_reader = BufReader::new(&oversized[..]);
+        let err = read_bounded_line_timeout(&mut big_reader, 64, Duration::from_secs(1), "test")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeded 64 byte cap"));
+    }
 }

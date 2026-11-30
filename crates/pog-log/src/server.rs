@@ -1,6 +1,6 @@
 use crate::chain::ContinuousGeoLog;
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::Html,
     routing::{get, post},
@@ -15,6 +15,7 @@ use std::sync::{Arc, RwLock};
 pub type SharedLog = Arc<RwLock<ContinuousGeoLog>>;
 
 const PLAYGROUND_HTML: &str = include_str!("playground.html");
+const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 struct VerifyHeaderRequest {
@@ -39,6 +40,7 @@ pub fn build_router(state: SharedLog) -> Router {
         .route("/v1/provers/:prover_id/history", get(get_prover_history))
         .route("/v1/anomalies/silent", get(get_silent_provers))
         .route("/v1/clusters", get(get_clusters))
+        .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .with_state(state)
 }
 
@@ -53,7 +55,7 @@ async fn post_verify_header(
         )
     })?;
     let now = Utc::now().timestamp().max(0) as u64;
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     match verify_proof_bundle(&bundle, &guard.grid, &guard.policy, now) {
         Ok(report) => Ok(Json(serde_json::to_value(report).unwrap_or_default())),
         Err(e) => Err((
@@ -64,12 +66,12 @@ async fn post_verify_header(
 }
 
 async fn get_registry(State(log): State<SharedLog>) -> Json<serde_json::Value> {
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     Json(serde_json::to_value(&guard.grid).unwrap_or_default())
 }
 
 async fn get_sth(State(log): State<SharedLog>) -> Json<serde_json::Value> {
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     Json(serde_json::to_value(guard.signed_tree_head()).unwrap_or_default())
 }
 
@@ -78,7 +80,7 @@ async fn post_attestation(
     Json(bundle): Json<GeoProofBundle>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let now = Utc::now().timestamp().max(0) as u64;
-    let mut guard = log.write().unwrap();
+    let mut guard = log.write().unwrap_or_else(|e| e.into_inner());
     match guard.append_bundle(bundle, now) {
         Ok(receipt) => Ok(Json(serde_json::to_value(receipt).unwrap_or_default())),
         Err(e) => Err((
@@ -92,7 +94,7 @@ async fn get_prover_latest(
     State(log): State<SharedLog>,
     Path(prover_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     match guard.prover_status(&prover_id) {
         Some(status) => Ok(Json(serde_json::to_value(status).unwrap_or_default())),
         None => Err((
@@ -106,7 +108,7 @@ async fn get_prover_history(
     State(log): State<SharedLog>,
     Path(prover_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     Json(serde_json::to_value(guard.prover_history(&prover_id)).unwrap_or_default())
 }
 
@@ -115,7 +117,7 @@ async fn get_silent_provers(
     Query(q): Query<SilenceQuery>,
 ) -> Json<serde_json::Value> {
     let now = Utc::now().timestamp().max(0) as u64;
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     let max_s = q
         .max_silence_seconds
         .unwrap_or(guard.max_heartbeat_cadence_seconds);
@@ -128,7 +130,7 @@ async fn get_silent_provers(
 }
 
 async fn get_clusters(State(log): State<SharedLog>) -> Json<serde_json::Value> {
-    let guard = log.read().unwrap();
+    let guard = log.read().unwrap_or_else(|e| e.into_inner());
     let report = guard.analyze_prover_clusters(1.5, 4, 5.0);
     Json(serde_json::to_value(report).unwrap_or_default())
 }
