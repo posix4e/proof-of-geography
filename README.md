@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Ground-based GPS for datacenters, GPUs, and AI inference—an unspoofable, cryptographic, speed-of-light location protocol powered by a live 44-node Tri-Cloud Hardware TEE Constellation.**
+**Ground-based GPS for datacenters, GPUs, and AI inference—an unspoofable, cryptographic, speed-of-light location protocol powered by a live 52-node Tri-Cloud Hardware TEE Constellation.**
 
 Like GPS satellites in orbit, **Proof of Geography Anchors** form a global **Constellation** of known-position reference stations across **AWS, Azure, and GCP**—except instead of trusting a self-reported GPS signal, surrounding hardware Trusted Execution Environments (TEEs) bounce microsecond cryptographic challenges off a server's enclave silicon and turn round-trip light travel time into an unforgeable speed-of-light outer bound.
 
@@ -39,7 +39,7 @@ Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
 * **`16/16` hardware TEE receipts across all 3 clouds and 10 countries** (`8` AWS Nitro incl. Paris `2.31 ms` + `5` Azure CVM + `3` GCP HW TEE)
 * Paris $f=1$ Byzantine bounds: **Calibrated 386.0 km** · **Fiber 865.0 km** · **Vacuum $c_0$ 1,509.8 km**
 
-### 2. Probe Your Machine Against the Live 44-Node Hardware Constellation
+### 2. Probe Your Machine Against the Live 52-Node Hardware Constellation
 1. **In your browser (zero install):** Open **[https://proofofgeography.com](https://proofofgeography.com)** and click **⚡ Locate Me Live** (or **🕵️ Try to Spoof** / **🔐 Verify**).
 2. **From a Hardware TEE server (full cryptographic UDP `BLAKE3-MAC` + Ed25519 receipts):**
    ```bash
@@ -47,8 +47,8 @@ Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
      --grid config/public_anchors.json \
      --rounds 12
    ```
-   *(All 44 live production anchors strictly enforce hardware TEE attestation and reject `--allow-dev-tee` / `SoftwareDev` provers. To run offline simulations from a non-TEE laptop, run `cargo run --release --bin pog-cli -- simulate`.)*
-3. **Audit the live 44-Node Hardware Constellation (fail-closed against pinned operator root key):**
+   *(All 52 live production anchors strictly enforce hardware TEE attestation and reject `--allow-dev-tee` / `SoftwareDev` provers. To run offline simulations from a non-TEE laptop, run `cargo run --release --bin pog-cli -- simulate`.)*
+3. **Audit the live 52-Node Hardware Constellation (fail-closed against pinned operator root key):**
    ```bash
    cargo run --release --bin pog-cli -- network audit-live \
      --registry config/signed_public_network.json \
@@ -58,20 +58,20 @@ Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
 
 ---
 
-## Live 44-Node Tri-Cloud Hardware TEE Constellation (`v0.2.0`)
+## Live 52-Node Tri-Cloud Hardware TEE Constellation (`v0.2.0`)
 
-Every single Anchor in the public Constellation (`config/public_anchors.json` & `config/signed_public_network.json`) is a **real, vendor-root-verified Hardware TEE** running the mutually authenticated **Phase 1 v2 (`POG-PHASE1-V2`)** protocol (**44/44 Hardware TEE**, **0 `SoftwareDev`**, **0 unmeasured guests**):
+Every single Anchor in the public Constellation (`config/public_anchors.json` & `config/signed_public_network.json`) is a **real, vendor-root-verified Hardware TEE** running the mutually authenticated **Phase 1 v2 (`POG-PHASE1-V2`)** protocol (**52/52 Hardware TEE**, **0 `SoftwareDev`**, **0 unmeasured guests**):
 
 | Cloud Provider | Live HW TEE Anchors | Hardware Silicon & Enclave Runtime | Offline Vendor-Root Verification |
 | :--- | :---: | :--- | :--- |
-| **AWS** | **27** | Non-debug ARM64 **AWS Nitro Enclaves** (`c6g.large`, AL2023 kernel 6.12 + `FROM scratch` EIF `v0.2.0`, IMDS disabled) | **27/27 PASS** — AWS Nitro Root-G1 COSE_Sign1 + pinned `v0.2.0` `PCR0`/`PCR1`/`PCR2` |
+| **AWS** | **32** | Non-debug ARM64 **AWS Nitro Enclaves** (`c6g.large`, AL2023 kernel 6.12 + `FROM scratch` EIF `v0.2.0`, IMDS disabled — incl. Taipei, Melbourne, Kuala Lumpur, Bangkok, Hyderabad) | **32/32 PASS** — AWS Nitro Root-G1 COSE_Sign1 + pinned `v0.2.0` `PCR0`/`PCR1`/`PCR2` |
 | **Azure** | **10** | Zero-SSH immutable **Azure Confidential VMs** (`Standard_DC2as_v6` / `v5` AMD SEV-SNP, gallery `1.2.0` / `v0.2.0`, TCP `:7443` + UDP + HTTP `:7445`) | **10/10 PASS** — AMD SEV-SNP `VCEK → ASK → ARK` pinned silicon root + HCL/vTPM PCRs |
-| **GCP** | **7** | **2 Intel TDX** (`c3-standard-4`, Ashburn & Oregon) + **5 AMD SEV-SNP** (`n2d-standard-2` Milan, Iowa / London / Frankfurt / Amsterdam / Singapore; Rocky Linux 9 SELinux Enforcing, `v0.2.0`) | **7/7 PASS** — Intel SGX Root CA (`2/2`) + AMD KDS `VCEK → ASK → ARK-Milan` (`5/5`) |
-| **Total Constellation** | **44** | **6 continents · 25 countries · 3 independent clouds · 34 direct-HTTPS browser-pingable + 10 zero-SSH UDP/TCP Azure CVMs** | **44/44 PASS (100% Hardware TEE)** |
+| **GCP** | **10** | **5 Intel TDX** (`c3-standard-4` / `c3-standard-4-lssd`: Ashburn, Oregon, São Paulo, Tokyo, Mumbai) + **5 AMD SEV-SNP** (`n2d-standard-2` Milan: Iowa, London, Frankfurt, Amsterdam, Singapore; Rocky Linux 9 SELinux Enforcing, `v0.2.0`) | **10/10 PASS** — Intel SGX/TDX DCAP Root CA (`5/5`) + AMD KDS `VCEK → ASK → ARK-Milan` (`5/5`) |
+| **Total Constellation** | **52** | **6 continents · 28 countries · 3 independent clouds · 42 direct-HTTPS browser-pingable + 10 zero-SSH UDP/TCP Azure CVMs** | **52/52 PASS (100% Hardware TEE)** |
 
 ### Public Security Lockdown & Federated Constellation PKI
 * **Zero Public SSH (`22/tcp` closed everywhere):** All AWS Security Groups, GCP firewalls, and Azure CVM NSGs block port 22; Anchors close HTTP `80/tcp`.
-* **Zero Cloud Credentials / IMDS Attack Surface:** AWS EC2 IMDS is completely disabled (`http_endpoint = "disabled"` on `27/27`); GCP VMs have zero IAM service account scopes + Shielded VM Secure Boot, vTPM, and Integrity Monitoring; host `iptables` + cloud egress firewalls block RFC1918 private ranges and all Anchor outbound TCP (UDP `123` NTP + `1024-65535` PoG replies only).
+* **Zero Cloud Credentials / IMDS Attack Surface:** AWS EC2 IMDS is completely disabled (`http_endpoint = "disabled"` on `32/32`); GCP VMs have zero IAM service account scopes + Shielded VM Secure Boot, vTPM, and Integrity Monitoring; host `iptables` + cloud egress firewalls block RFC1918 private ranges and all Anchor outbound TCP (UDP `123` NTP + `1024-65535` PoG replies only).
 * **Hardened Static `musl` `pog-anchor` (`v0.2.0`) + Mutually Authenticated Phase 1 v2 (`POG-PHASE1-V2`):** Zero-glibc static binary, mutually Ed25519-signed & key-confirmed Phase 1 v2 X25519 handshake rejecting unsigned v1 downgrade and RFC 7748 low-order/all-zero DH (see [SECURITY_FIX_REPORT.md](SECURITY_FIX_REPORT.md)), pinned Google Confidential Space JWKS offline, bounded 32 KiB Phase 1 line cap & 4s/12s Slowloris timeouts, mandatory authenticated UDP `PUNCH` (eliminates UDP reflection DDoS), scoped UDP port window (`40000-40999/udp`), concurrency cap (`64`), per-IP (`12/min`) + global (`600/min`) rate limiting, and strict systemd/enclave confinement.
 * **Operator Root-Key Federation & Observed External IPs:** The operator's Ed25519 root private key stays strictly local/offline and signs `https://proofofgeography.com/.well-known/pog-network.json` + per-Anchor `AnchorEndorsement` certs (pinned root public key: `fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1`). Every Anchor signs its observed `prover_observed_ip` view (`distinct_observed_ips`, `ip_view_consistent`) to flag Anycast / split-egress routing, and relying parties can require quorum across `X` independent operator Constellations (e.g., `proofofgeography.com` + Cloudflare + OVH) in the Rust, TypeScript, Python, and Go SDKs. See [docs/FEDERATION.md](docs/FEDERATION.md).
 
@@ -104,10 +104,10 @@ flowchart LR
         TEE["Prover TEE (SEV-SNP / TDX / Nitro + Optional H100/B200 SPDM)<br/>Unified Workload + Non-Exportable Key sk_P + UDP Responder"]
     end
 
-    subgraph Constellation["44-Node Live Hardware TEE Constellation (Ground-Based GPS Satellites)"]
-        AWS["AWS (27 Nitro Enclaves<br/>6 Continents)"]
+    subgraph Constellation["52-Node Live Hardware TEE Constellation (Ground-Based GPS Satellites)"]
+        AWS["AWS (32 Nitro Enclaves<br/>6 Continents)"]
         AZ["Azure (10 Zero-SSH CVMs<br/>AMD SEV-SNP)"]
-        GCP["GCP (2 Intel TDX +<br/>5 AMD SEV-SNP)"]
+        GCP["GCP (5 Intel TDX +<br/>5 AMD SEV-SNP)"]
     end
 
     subgraph Verify["Zero-Gas Verification (DNS / CT Model)"]
@@ -135,7 +135,7 @@ flowchart LR
 * **Runs Free Like DNS (Blockchain Tabled):** No tokens, wallets, or per-proof gas fees are required. A global hardware Constellation runs as an ultra-cheap public utility, with optional Merkle-root anchoring documented in [docs/BLOCKCHAIN_EXTENSION.md](docs/BLOCKCHAIN_EXTENSION.md).
 * **Export-Control, Anti-Smuggling & Privacy Extensions (Brass & Aarne 2024; Tee & Happel 2026):**
   * **Verifier-Enforced Target/Radius & `ChipRegistry`:** Overrides untrusted Prover self-claimed coordinates/radii and binds `prover_pk` / `gpu_uuid` to authorized facilities.
-  * **Negative Geofencing & "Striking Distance" Jurisdiction Filters:** Proves 0% overlap with restricted polygons (`CN`, `RU`, `KALININGRAD`, custom GeoJSON) and 100% containment inside allowed jurisdictions (`US-CONUS`, `EU-CORE`, `JP`), while excluding Anchors in sensitive jurisdictions (`--exclude-anchor-country HK`) across our 25-country live Constellation.
+  * **Negative Geofencing & "Striking Distance" Jurisdiction Filters:** Proves 0% overlap with restricted polygons (`CN`, `RU`, `KALININGRAD`, custom GeoJSON) and 100% containment inside allowed jurisdictions (`US-CONUS`, `EU-CORE`, `JP`), while excluding Anchors in sensitive jurisdictions (`--exclude-anchor-country HK`) across our 28-country live Constellation.
   * **Silence, Delay-Inflation, Fast-Path & Rack-Divergence Telemetry:** Flags silent/blocked Provers (`/v1/anomalies/silent`), subtle baseline RTT shifts (`BaselineLatencyShiftDetected`), universal delay inflation (`UniversalDelayInflationSuspected`), hollow-core/dark-fiber shortcuts (`ExceedsSilicaFiberSpeed`), and smuggled rack members (`/v1/clusters`).
   * **GPU Silicon PUF Extension with Relay-Headroom Physics Guard:** Supports seeded GPU PUF re-identification (`pog-tee::verify_gpu_physical_fingerprint`) while explicitly surfacing why a `2.9 s` SM `atomicAdd` PUF kernel with 1% jitter (`29 ms`) allows `~4,347 km` of vacuum relay headroom and therefore complements—never replaces—sub-ms UDP distance bounding.
   * **Privacy-Preserving Coarse Jurisdiction Leases (`X-PoG-Lease`):** Issue and verify compact signed operating licenses (`pog-cli lease issue|verify`) proving jurisdiction compliance and enforcing on-chip monotonic countdown timers (`max_monotonic_lease_seconds`) with **zero** raw RTTs, IPs, or exact city coordinates revealed.
@@ -166,8 +166,8 @@ Empirical release-build benchmarks (`cargo run --release --bin pog-cli -- bench`
 
 * **Prover Timed Fast-Path (`BLAKE3-MAC`):** **72.7 ns/op** (**13.76M ops/sec/core**) — adds `< 0.0001 ms` (`< 15 meters`) to the speed-of-light radius.
 * **Client Offline Verification (`verify_proof_bundle` — TEE quote + 6 Ed25519 sigs + exact $O(K^3)$ Byzantine core):** **131.5 µs/verify** (**7,606 verifies/sec/core**).
-* **Raw Live UDP Proofs (24–44 Anchors, 1 pinned NIC core/node @ 120k pkt/s, $M=8$ rounds, $K=6$ Anchors/proof):**
-  * **~60,000–110,000 raw live proofs/sec** = **~1.9–3.5 TRILLION raw live proofs / year**.
+* **Raw Live UDP Proofs (24–52 Anchors, 1 pinned NIC core/node @ 120k pkt/s, $M=8$ rounds, $K=6$ Anchors/proof):**
+  * **~60,000–130,000 raw live proofs/sec** = **~1.9–4.1 TRILLION raw live proofs / year**.
 * **Handshake-Attached / Hourly-Cached Client Requests (DNS-style):**
   * Once a datacenter/GPU cluster refreshes its signed proof hourly (or every 5 minutes), it attaches the compact `X-PoG-Proof` header to **every** incoming TLS/API/inference connection with **zero traffic to the Constellation**.
   * **10,000,000 distinct servers globally** running continuous hourly chains consume **< 5% of the Constellation**, while authenticating **tens of trillions to quadrillions of client requests per year**.
@@ -203,7 +203,7 @@ Coastal and border cities (e.g., Lisbon, Dublin, Helsinki, Istanbul, San Francis
 
 **Verified Rust GDOP Audit (`pog-cli audit-coverage --grid config/global_grid_72.json --baseline-grid config/global_grid_24.json`, $f=1$ Byzantine):**
 * **7.05× tighter border & coastal localization:** 20-city mean calibrated bound drops from **`1,341 mi` → `190 mi`**, jumping from **1/20 → 19/20** cities with full **4/4 compass-quadrant surround** (e.g., Lisbon `2,043 → 211 mi`, Miami `1,918 → 186 mi`, San Francisco `1,039 → 159 mi`, Istanbul `2,392 → 135 mi`, Helsinki `1,176 → 292 mi`, Mexico City `3,034 → 240 mi`, Warsaw `806 → 11 mi`).
-* **Live 44-Node Hardware Constellation** is in [config/public_anchors.json](config/public_anchors.json) / [config/signed_public_network.json](config/signed_public_network.json); the **starter 24-node config** remains in [config/global_grid_24.json](config/global_grid_24.json).
+* **Live 52-Node Hardware Constellation** is in [config/public_anchors.json](config/public_anchors.json) / [config/signed_public_network.json](config/signed_public_network.json); the **starter 24-node config** remains in [config/global_grid_24.json](config/global_grid_24.json).
 
 ---
 
@@ -219,7 +219,7 @@ Coastal and border cities (e.g., Lisbon, Dublin, Helsinki, Istanbul, San Francis
 * `crates/pog-llm-demo` — Monolithic Confidential Space Verified LLM demo (`https://llm.proofofgeography.com`) binding local CPU inference + TLS 1.3 EKM + pinned container digest + live tri-cloud hardware PoG quorum.
 * `crates/pog-cli` — Verifier, Verified LLM `demo-client`, Constellation `network audit-live` / `verify-attest` / `sign-registry`, red-team simulator, throughput benchmarker, live multi-cloud prober (`probe-live`), calibration mesh auditor (`calibrate-mesh`), transparency log server (`serve-log`), and GeoJSON exporter.
 * `web/` — Live interactive speed-of-light Constellation visualizer deployed at **[https://proofofgeography.com](https://proofofgeography.com)**.
-* `infra/terraform`, `infra/images` & `infra/reproducible` — Multi-cloud IaC modules (27 AWS Nitro regions, GCP TDX/SEV-SNP, Azure CVM, 72-node topology), reproducible measured NixOS TEE VM `flake.nix`, deterministic SHA-256 Docker/host measurement builder, and AWS Nitro ARM64 `.eif` pipeline.
+* `infra/terraform`, `infra/images` & `infra/reproducible` — Multi-cloud IaC modules (AWS Nitro regions, GCP TDX/SEV-SNP, Azure CVM, 72-node topology), reproducible measured NixOS TEE VM `flake.nix`, deterministic SHA-256 Docker/host measurement builder, and AWS Nitro ARM64 `.eif` pipeline.
 
 ---
 

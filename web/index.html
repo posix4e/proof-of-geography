@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <meta property="og:site_name" content="Proof of Geography" />
   <meta property="og:title" content="Proof of Geography — Speed-of-Light Hardware TEE Constellation" />
-  <meta property="og:description" content="44-node tri-cloud Hardware TEE Constellation (AWS Nitro, Azure CVM, GCP Intel TDX &amp; AMD SEV-SNP) delivering conservative Vacuum c₀ speed-of-light location proofs." />
+  <meta property="og:description" content="52-node tri-cloud Hardware TEE Constellation (AWS Nitro, Azure CVM, GCP Intel TDX &amp; AMD SEV-SNP) delivering conservative Vacuum c₀ speed-of-light location proofs." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://proofofgeography.com/" />
   <meta property="og:image" content="https://proofofgeography.com/og-image.png?v=2" />
@@ -46,7 +46,7 @@
     </nav>
 
     <div class="top-right">
-      <div id="grid-status-pill" class="status-pill" title="Live HTTPS Constellation Anchors: Reachable / Hardware TEE Attested / Production Proof-Eligible (+ 10 zero-SSH Azure CVM UDP/TCP Anchors = 44 total)">
+      <div id="grid-status-pill" class="status-pill" title="Live HTTPS Constellation Anchors: Reachable / Hardware TEE Attested / Production Proof-Eligible (+ 10 zero-SSH Azure CVM UDP/TCP Anchors = 52 total)">
         <span id="grid-status-dot" class="pulse-dot"></span>
         <span id="grid-status-text">Auditing Constellation…</span>
       </div>
@@ -76,7 +76,7 @@
         <div class="eyebrow">GROUND-BASED GPS CONSTELLATION · OPT-IN DIAGNOSTIC · VACUUM c₀ BOUND</div>
         <h1>Where does the speed of light allow you to be?</h1>
         <p class="lead">
-          Like GPS satellites on the ground, our <strong>44-node Tri-Cloud Hardware TEE Constellation</strong> turns round-trip light time into unforgeable distance caps. Clicking below pings our <strong id="hero-anchor-count">34 live HTTPS Hardware TEE Anchors</strong> (+ 10 zero-SSH Azure CVM UDP/TCP Anchors in the signed Constellation). Solid cyan outline = <strong>raw Vacuum c₀ outer bound</strong>; violet→amber heatmap = <strong>empirical likelihood</strong>.
+          Like GPS satellites on the ground, our <strong>52-node Tri-Cloud Hardware TEE Constellation</strong> turns round-trip light time into unforgeable distance caps. Clicking below pings our <strong id="hero-anchor-count">42 live HTTPS Hardware TEE Anchors</strong> (+ 10 zero-SSH Azure CVM UDP/TCP Anchors in the signed Constellation). Solid cyan outline = <strong>raw Vacuum c₀ outer bound</strong>; violet→amber heatmap = <strong>empirical likelihood</strong>.
         </p>
         <div class="cta-row">
           <button id="btn-probe-live" class="btn-primary" type="button">
@@ -283,12 +283,12 @@
         <div class="eyebrow">FAIL-CLOSED VERIFIER · HARDWARE TEE &amp; CONSTELLATION KEY CHECKS</div>
         <h2>Verify an <code>X-PoG-Proof</code> Header</h2>
         <p class="lead">
-          Paste a base64url <code>X-PoG-Proof</code> bundle below to verify its Ed25519 Anchor receipts, hardware TEE attestation, and conservative Vacuum c₀ outer bound against the live 44-node Hardware TEE Constellation. Bundles enforce a 65-minute anti-replay expiry window (generate a fresh live proof anytime via <code>pog-cli demo-client https://llm.proofofgeography.com</code> or <code>pog-cli probe-live</code>).
+          Paste a base64url <code>X-PoG-Proof</code> bundle below to verify its Ed25519 Anchor receipts, hardware TEE attestation, and conservative Vacuum c₀ outer bound against the live 52-node Hardware TEE Constellation. Bundles enforce a 65-minute anti-replay expiry window (generate a fresh live proof anytime via <code>pog-cli demo-client https://llm.proofofgeography.com</code> or <code>pog-cli probe-live</code>).
         </p>
       </div>
 
       <div class="preset-chips" style="margin-bottom:10px">
-        <button class="chip verify-sample" data-sample="gcp-us-east4-ashburn" type="button">✅ Ashburn Snapshot (Intel TDX · 44 HW)</button>
+        <button class="chip verify-sample" data-sample="gcp-us-east4-ashburn" type="button">✅ Ashburn Snapshot (Intel TDX · 52 HW)</button>
         <button class="chip verify-sample" data-sample="gcp-europe-west3-frankfurt" type="button">Historical Fixture: Frankfurt</button>
         <button class="chip verify-sample" data-sample="aws-us-west-1-sanjose" type="button">Historical Fixture: San Jose (Dev)</button>
       </div>
@@ -296,8 +296,8 @@
       <textarea id="verify-input" class="code-input" placeholder="Paste base64url X-PoG-Proof header value here…"></textarea>
       <div class="cta-row" style="margin-top:10px">
         <button id="btn-verify-header" class="btn-primary" type="button">🔐 Verify Bundle</button>
-        <a href="/.well-known/pog-network.json" target="_blank" class="btn-secondary" title="Operator Root-Signed 44-Node Hardware TEE Constellation">Signed Constellation ↗</a>
-        <a href="/.well-known/pog-registry" target="_blank" class="btn-secondary" title="44-Node Hardware TEE Constellation JSON">Constellation JSON ↗</a>
+        <a href="/.well-known/pog-network.json" target="_blank" class="btn-secondary" title="Operator Root-Signed 52-Node Hardware TEE Constellation">Signed Constellation ↗</a>
+        <a href="/.well-known/pog-registry" target="_blank" class="btn-secondary" title="52-Node Hardware TEE Constellation JSON">Constellation JSON ↗</a>
       </div>
 
       <div id="verify-verdict" class="verdict-card hidden" style="margin-top:12px"></div>
@@ -330,7 +330,7 @@ cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.co
 
       <div class="code-block-card">
         <div class="code-block-head">
-          <span>2. Audit Live 44-Node Hardware Constellation (Fail-Closed)</span>
+          <span>2. Audit Live 52-Node Hardware Constellation (Fail-Closed)</span>
           <button class="copy-btn" data-copy="cmd-cli" type="button">Copy</button>
         </div>
         <pre id="cmd-cli">cargo run --release --bin pog-cli -- network audit-live \

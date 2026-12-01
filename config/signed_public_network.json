@@ -3,12 +3,12 @@
   "network_id": "proofofgeography.com",
   "operator_name": "jperla",
   "root_public_key_hex": "fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1",
-  "issued_at_unix_s": 1796092359,
-  "expires_at_unix_s": 1827628359,
+  "issued_at_unix_s": 1796159530,
+  "expires_at_unix_s": 1827695530,
   "grid": {
     "version": "2.0.0",
-    "grid_name": "proofofgeography-public-constellation-44-hw-tee",
-    "description": "Live locked-down 44-node tri-cloud Hardware TEE Anchor grid (27 AWS Nitro Enclaves + 2 GCP Intel TDX + 5 GCP AMD SEV-SNP + 10 Azure CVM AMD SEV-SNP)",
+    "grid_name": "proofofgeography-public-constellation-52-hw-tee",
+    "description": "Live locked-down 52-node tri-cloud Hardware TEE Anchor grid (32 AWS Nitro Enclaves + 5 GCP Intel TDX + 5 GCP AMD SEV-SNP + 10 Azure CVM AMD SEV-SNP)",
     "anchors": [
       {
         "anchor_id": "aws-af-south-1-capetown",
@@ -42,6 +42,24 @@
         "endpoint_udp": "95.40.73.70:7444",
         "public_key_hex": "8c659c24452505624bfa192fd84c8802bf9ae6bc0f9924f8545996e805f4bdc1",
         "country_code": "HK",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-east-2-taipei",
+        "cloud_provider": "aws",
+        "region": "ap-east-2",
+        "city": "Taipei, Taiwan",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6g.large",
+        "location": {
+          "lat": 25.033,
+          "lon": 121.5654
+        },
+        "endpoint_tcp": "43.212.5.68:7443",
+        "endpoint_udp": "43.212.5.68:7444",
+        "https_url": "https://tpe-aws.a.proofofgeography.com",
+        "public_key_hex": "8d15006688583edb72e71b878e794a9e44da78658551bb0829ea39c8173c5ded",
+        "country_code": "TW",
         "coordinate_basis": null
       },
       {
@@ -113,6 +131,24 @@
         "coordinate_basis": null
       },
       {
+        "anchor_id": "aws-ap-south-2-hyderabad",
+        "cloud_provider": "aws",
+        "region": "ap-south-2",
+        "city": "Hyderabad, India",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6g.large",
+        "location": {
+          "lat": 17.385,
+          "lon": 78.4867
+        },
+        "endpoint_tcp": "16.112.223.196:7443",
+        "endpoint_udp": "16.112.223.196:7444",
+        "https_url": "https://hyd-aws.a.proofofgeography.com",
+        "public_key_hex": "ea3736c251b5599bd5f27085081fbf9e80b59766637a921281f9b6725245e821",
+        "country_code": "IN",
+        "coordinate_basis": null
+      },
+      {
         "anchor_id": "aws-ap-southeast-1-singapore",
         "cloud_provider": "aws",
         "region": "ap-southeast-1",
@@ -164,6 +200,42 @@
         "coordinate_basis": null
       },
       {
+        "anchor_id": "aws-ap-southeast-4-melbourne",
+        "cloud_provider": "aws",
+        "region": "ap-southeast-4",
+        "city": "Melbourne, Australia",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6g.large",
+        "location": {
+          "lat": -37.8136,
+          "lon": 144.9631
+        },
+        "endpoint_tcp": "16.51.149.35:7443",
+        "endpoint_udp": "16.51.149.35:7444",
+        "https_url": "https://mel-aws.a.proofofgeography.com",
+        "public_key_hex": "43fc157d31215bdeec12d1764360e117eb44cdfdd0cd31d973b4007deb4ba946",
+        "country_code": "AU",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-southeast-5-kualalumpur",
+        "cloud_provider": "aws",
+        "region": "ap-southeast-5",
+        "city": "Kuala Lumpur, Malaysia",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6g.large",
+        "location": {
+          "lat": 3.139,
+          "lon": 101.6869
+        },
+        "endpoint_tcp": "56.69.33.154:7443",
+        "endpoint_udp": "56.69.33.154:7444",
+        "https_url": "https://kul-aws.a.proofofgeography.com",
+        "public_key_hex": "605d7c5355708b1f07049b578d948bcf3fff0ed17159af94e14120e15e1e1990",
+        "country_code": "MY",
+        "coordinate_basis": null
+      },
+      {
         "anchor_id": "aws-ap-southeast-6-auckland",
         "cloud_provider": "aws",
         "region": "ap-southeast-6",
@@ -178,6 +250,24 @@
         "endpoint_udp": "3.102.191.64:7444",
         "public_key_hex": "5b1b66e42888123a3e7392485f0908224b7b975beeda58580c2e3f8f5b470fb6",
         "country_code": "NZ",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-southeast-7-bangkok",
+        "cloud_provider": "aws",
+        "region": "ap-southeast-7",
+        "city": "Bangkok, Thailand",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6g.large",
+        "location": {
+          "lat": 13.7563,
+          "lon": 100.5018
+        },
+        "endpoint_tcp": "43.208.238.110:7443",
+        "endpoint_udp": "43.208.238.110:7444",
+        "https_url": "https://bkk-aws.a.proofofgeography.com",
+        "public_key_hex": "b456bae5407eb1338dd22ff3923e5a65aa459c4eea953c4a65c94aa8e6aa8e7d",
+        "country_code": "TH",
         "coordinate_basis": null
       },
       {
@@ -640,6 +730,42 @@
         "coordinate_basis": null
       },
       {
+        "anchor_id": "gcp-asia-northeast1-tokyo",
+        "cloud_provider": "gcp",
+        "region": "asia-northeast1",
+        "city": "Tokyo, Japan",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 35.6895,
+          "lon": 139.6917
+        },
+        "endpoint_tcp": "104.198.83.37:7443",
+        "endpoint_udp": "104.198.83.37:7444",
+        "https_url": "https://nrt-gcp.a.proofofgeography.com",
+        "public_key_hex": "26bdae528143782fcf3a0b701580b4d44545c053aefa4f24ce4240a605293b95",
+        "country_code": "JP",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-asia-south1-mumbai",
+        "cloud_provider": "gcp",
+        "region": "asia-south1",
+        "city": "Mumbai, India",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 19.076,
+          "lon": 72.8777
+        },
+        "endpoint_tcp": "34.14.176.89:7443",
+        "endpoint_udp": "34.14.176.89:7444",
+        "https_url": "https://bom-gcp.a.proofofgeography.com",
+        "public_key_hex": "f9cc8a7ea2b0476dce4b29abd6da8f04906c2cdbb1f1ca7c4353da155576d215",
+        "country_code": "IN",
+        "coordinate_basis": null
+      },
+      {
         "anchor_id": "gcp-asia-southeast1-singapore",
         "cloud_provider": "gcp",
         "region": "asia-southeast1",
@@ -708,6 +834,24 @@
         "coordinate_basis": null
       },
       {
+        "anchor_id": "gcp-southamerica-east1-saopaulo",
+        "cloud_provider": "gcp",
+        "region": "southamerica-east1",
+        "city": "Osasco (São Paulo), Brazil",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4-lssd",
+        "location": {
+          "lat": -23.5329,
+          "lon": -46.7917
+        },
+        "endpoint_tcp": "34.151.220.55:7443",
+        "endpoint_udp": "34.151.220.55:7444",
+        "https_url": "https://gru-gcp.a.proofofgeography.com",
+        "public_key_hex": "5c2cc2ad4ca1ec9659b3cd6861746c7c88d0752dd2cd60d4f8d5f24b0adea21d",
+        "country_code": "BR",
+        "coordinate_basis": null
+      },
+      {
         "anchor_id": "gcp-us-central1-iowa",
         "cloud_provider": "gcp",
         "region": "us-central1",
@@ -760,5 +904,5 @@
       }
     ]
   },
-  "operator_signature_hex": "f0e1084763f17d189318d49477d8529db710f58c329705e0d83a11f2c5b4d2e8902bbd7b002c7e4ecf571b1aeec27f33854b6760c130cca600b407413414880b"
+  "operator_signature_hex": "4860b4875805b5d2822589869e4bc6f46a17ef45f2eda9df509e3f131bca0e76664a1c18c242f008d9f5f31b082e813be93ef1bcc1ec5e78f2da6556456eb409"
 }

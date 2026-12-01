@@ -2,12 +2,12 @@
   "network_id": "proofofgeography.com",
   "operator_name": "Proof of Geography",
   "official": true,
-  "count": 34,
-  "hw_tee_count": 34,
-  "total_constellation_hw_tee_count": 44,
+  "count": 42,
+  "hw_tee_count": 42,
+  "total_constellation_hw_tee_count": 52,
   "azure_cvm_udp_tcp_count": 10,
-  "gcp_count": 7,
-  "aws_count": 27,
+  "gcp_count": 10,
+  "aws_count": 32,
   "azure_count": 0,
   "os_standard": "100% Hardware TEE \u00b7 Amazon Linux 2023 Nitro + Rocky Linux 9 TDX/SEV-SNP + Azure CVM (Zero Ubuntu, Zero SoftwareDev)",
   "anchors": [
@@ -35,6 +35,19 @@
       "lon": 114.1694,
       "color": "#f59e0b",
       "os": "Amazon Linux 2023.12.20261127",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64"
+    },
+    {
+      "id": "aws-ap-east-2-taipei",
+      "slug": "tpe-aws",
+      "city": "Taipei, Taiwan",
+      "cloud": "aws",
+      "region": "ap-east-2",
+      "defaultTee": "AwsNitro",
+      "lat": 25.033,
+      "lon": 121.5654,
+      "color": "#f59e0b",
+      "os": "Amazon Linux release 2023.12.20261127 (Amazon Linux)",
       "kernel": "6.12.115-140.213.amzn2023.aarch64"
     },
     {
@@ -90,6 +103,19 @@
       "kernel": "6.12.115-140.213.amzn2023.aarch64"
     },
     {
+      "id": "aws-ap-south-2-hyderabad",
+      "slug": "hyd-aws",
+      "city": "Hyderabad, India",
+      "cloud": "aws",
+      "region": "ap-south-2",
+      "defaultTee": "AwsNitro",
+      "lat": 17.385,
+      "lon": 78.4867,
+      "color": "#f59e0b",
+      "os": "Amazon Linux release 2023.12.20261127 (Amazon Linux)",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64"
+    },
+    {
       "id": "aws-ap-southeast-1-singapore",
       "slug": "sin-aws",
       "city": "Singapore",
@@ -129,6 +155,32 @@
       "kernel": "6.12.115-140.213.amzn2023.aarch64"
     },
     {
+      "id": "aws-ap-southeast-4-melbourne",
+      "slug": "mel-aws",
+      "city": "Melbourne, Australia",
+      "cloud": "aws",
+      "region": "ap-southeast-4",
+      "defaultTee": "AwsNitro",
+      "lat": -37.8136,
+      "lon": 144.9631,
+      "color": "#f59e0b",
+      "os": "Amazon Linux release 2023.12.20261127 (Amazon Linux)",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64"
+    },
+    {
+      "id": "aws-ap-southeast-5-kualalumpur",
+      "slug": "kul-aws",
+      "city": "Kuala Lumpur, Malaysia",
+      "cloud": "aws",
+      "region": "ap-southeast-5",
+      "defaultTee": "AwsNitro",
+      "lat": 3.139,
+      "lon": 101.6869,
+      "color": "#f59e0b",
+      "os": "Amazon Linux release 2023.12.20261127 (Amazon Linux)",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64"
+    },
+    {
       "id": "aws-ap-southeast-6-auckland",
       "slug": "akl-aws",
       "city": "Auckland, New Zealand",
@@ -139,6 +191,19 @@
       "lon": 174.7633,
       "color": "#f59e0b",
       "os": "Amazon Linux 2023.12.20261127",
+      "kernel": "6.12.115-140.213.amzn2023.aarch64"
+    },
+    {
+      "id": "aws-ap-southeast-7-bangkok",
+      "slug": "bkk-aws",
+      "city": "Bangkok, Thailand",
+      "cloud": "aws",
+      "region": "ap-southeast-7",
+      "defaultTee": "AwsNitro",
+      "lat": 13.7563,
+      "lon": 100.5018,
+      "color": "#f59e0b",
+      "os": "Amazon Linux release 2023.12.20261127 (Amazon Linux)",
       "kernel": "6.12.115-140.213.amzn2023.aarch64"
     },
     {
@@ -363,6 +428,32 @@
       "kernel": "6.12.115-140.213.amzn2023.aarch64"
     },
     {
+      "id": "gcp-asia-northeast1-tokyo",
+      "slug": "nrt-gcp",
+      "city": "Tokyo, Japan",
+      "cloud": "gcp",
+      "region": "asia-northeast1",
+      "defaultTee": "IntelTdx",
+      "lat": 35.6895,
+      "lon": 139.6917,
+      "color": "#38bdf8",
+      "os": "Rocky Linux release 9.8 (Blue Onyx)",
+      "kernel": "5.14.0-687.60.1+2.1.el9_8_ciq.x86_64"
+    },
+    {
+      "id": "gcp-asia-south1-mumbai",
+      "slug": "bom-gcp",
+      "city": "Mumbai, India",
+      "cloud": "gcp",
+      "region": "asia-south1",
+      "defaultTee": "IntelTdx",
+      "lat": 19.076,
+      "lon": 72.8777,
+      "color": "#38bdf8",
+      "os": "Rocky Linux release 9.8 (Blue Onyx)",
+      "kernel": "5.14.0-687.60.1+2.1.el9_8_ciq.x86_64"
+    },
+    {
       "id": "gcp-asia-southeast1-singapore",
       "slug": "sin-gcp",
       "city": "Jurong West, Singapore",
@@ -413,6 +504,19 @@
       "color": "#818cf8",
       "os": "Rocky Linux release 9.9 (Blue Onyx)",
       "kernel": "5.14.0-687.66.1+2.1.el9_8_ciq.x86_64"
+    },
+    {
+      "id": "gcp-southamerica-east1-saopaulo",
+      "slug": "gru-gcp",
+      "city": "Osasco (S\u00e3o Paulo), Brazil",
+      "cloud": "gcp",
+      "region": "southamerica-east1",
+      "defaultTee": "IntelTdx",
+      "lat": -23.5329,
+      "lon": -46.7917,
+      "color": "#38bdf8",
+      "os": "Rocky Linux release 9.8 (Blue Onyx)",
+      "kernel": "5.14.0-687.60.1+2.1.el9_8_ciq.x86_64"
     },
     {
       "id": "gcp-us-central1-iowa",
