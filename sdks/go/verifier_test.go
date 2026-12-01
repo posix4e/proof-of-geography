@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -336,5 +337,37 @@ func TestV020ParityRustLeaseOverridesAndCountryExclusion(t *testing.T) {
 	}, fx.NowUnixS)
 	if excl.DistinctCountries != 1 || len(excl.UnverifiedReceipts) == 0 {
 		t.Fatalf("expected JP exclusion to record unverified receipts and leave 1 country, got countries=%d unverified=%d", excl.DistinctCountries, len(excl.UnverifiedReceipts))
+	}
+
+	// Verifier-enforced ExpectedEpochChallengeHex & ExpectedClientNonce cryptographic binding
+	matchEpoch := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:          true,
+		MaxByzantine:              1,
+		MinAnchors:                5,
+		MinCloudProviders:         3,
+		ExpectedEpochChallengeHex: bundle.EpochChallengeHex,
+	}, fx.NowUnixS)
+	if !matchEpoch.OverallValid {
+		t.Fatalf("expected matching ExpectedEpochChallengeHex to pass, failures=%v", matchEpoch.FailureReasons)
+	}
+	wrongEpoch := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:          true,
+		MaxByzantine:              1,
+		MinAnchors:                5,
+		MinCloudProviders:         3,
+		ExpectedEpochChallengeHex: strings.Repeat("11", 32),
+	}, fx.NowUnixS)
+	if wrongEpoch.OverallValid {
+		t.Fatalf("expected wrong ExpectedEpochChallengeHex to fail")
+	}
+	tamperedNonce := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:    true,
+		MaxByzantine:        1,
+		MinAnchors:          5,
+		MinCloudProviders:   3,
+		ExpectedClientNonce: "client-handshake-nonce-deadbeef",
+	}, fx.NowUnixS)
+	if tamperedNonce.OverallValid {
+		t.Fatalf("expected uncommitted client_nonce_hex to fail closed")
 	}
 }

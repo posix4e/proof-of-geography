@@ -152,6 +152,8 @@ export interface VerificationPolicy {
   excludedAnchorCountries?: string[];
   allowedAnchorCountries?: string[];
   minDistinctCountries?: number;
+  expectedClientNonce?: string;
+  expectedEpochChallengeHex?: string;
 }
 
 export interface CoreResult {
@@ -537,6 +539,18 @@ function verifyEd25519(pubkeyHex: string, message: Buffer, sigHex: string): bool
   return cryptoVerify(null, message, keyObj, sig);
 }
 
+export function computeEpochChallengeV2(hourBucket: number, clientNonce?: string | null): string {
+  const h = createHash("sha256");
+  h.update("pog-epoch-v2");
+  const hb = Buffer.alloc(8);
+  hb.writeBigUInt64LE(BigInt(Math.trunc(hourBucket)));
+  h.update(hb);
+  if (clientNonce !== undefined && clientNonce !== null) {
+    h.update(clientNonce, "utf8");
+  }
+  return h.digest("hex");
+}
+
 export function decodeProofHeader(headerValue: string): GeoProofBundle {
   const raw = Buffer.from(headerValue.trim(), "base64url").toString("utf8");
   return JSON.parse(raw) as GeoProofBundle;
@@ -564,6 +578,32 @@ export function verifyProof(
   }
   if (bundle.created_at_unix_s > nowUnixS + maxSkew) {
     failures.push("Proof timestamp in future");
+  }
+
+  if (policy.expectedEpochChallengeHex !== undefined) {
+    const exp = policy.expectedEpochChallengeHex.trim().toLowerCase();
+    if (!exp || bundle.epoch_challenge_hex.trim().toLowerCase() !== exp) {
+      failures.push("Proof epoch_challenge_hex does not match policy expectedEpochChallengeHex");
+    }
+  }
+  if (policy.expectedClientNonce !== undefined) {
+    const expNonce = policy.expectedClientNonce;
+    if (!expNonce) {
+      failures.push("Policy expectedClientNonce must not be empty");
+    } else if (bundle.client_nonce_hex !== expNonce) {
+      failures.push("Proof missing or mismatched client_nonce_hex (freshness check failed)");
+    } else {
+      const hourBucket = Math.floor(bundle.created_at_unix_s / 3600);
+      const buckets = [hourBucket];
+      if (bundle.created_at_unix_s % 3600 < 60 && hourBucket > 0) buckets.push(hourBucket - 1);
+      const gotEpoch = bundle.epoch_challenge_hex.trim().toLowerCase();
+      const committed = buckets.some((hb) => computeEpochChallengeV2(hb, expNonce) === gotEpoch);
+      if (!committed) {
+        failures.push(
+          "Proof epoch_challenge_hex does not cryptographically commit to expectedClientNonce (unsigned JSON tampering or replay rejected)"
+        );
+      }
+    }
   }
 
   const q = bundle.prover_quote;

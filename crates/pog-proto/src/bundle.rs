@@ -14,6 +14,34 @@ use std::collections::{BTreeSet, HashSet};
 /// Standard HTTP header / RA-TLS extension name for attaching handshake-time Proofs of Geography.
 pub const HTTP_HEADER_POG_PROOF: &str = "X-PoG-Proof";
 
+/// Compute the canonical SHA-256 epoch challenge binding an hour bucket and optional caller
+/// freshness nonce:
+/// `SHA-256("pog-epoch-v2" || hour_bucket_le_u64 || client_nonce_utf8_bytes)`.
+/// Uses SHA-256 so Rust, TypeScript, Python, and Go verifiers can all cryptographically verify
+/// `client_nonce_hex` binding into `epoch_challenge_hex` with zero external hash dependencies.
+pub fn compute_epoch_challenge_v2(hour_bucket: u64, client_nonce: Option<&str>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"pog-epoch-v2");
+    h.update(hour_bucket.to_le_bytes());
+    if let Some(cn) = client_nonce {
+        h.update(cn.as_bytes());
+    }
+    h.finalize().into()
+}
+
+/// Legacy BLAKE3 epoch challenge (`BLAKE3("pog-epoch-v1" || hour_bucket_le_u64 || client_nonce_utf8_bytes)`)
+/// supported for backwards-compatible verification of older `pog-prover` bundles.
+pub fn compute_epoch_challenge_v1_legacy(hour_bucket: u64, client_nonce: Option<&str>) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"pog-epoch-v1");
+    h.update(&hour_bucket.to_le_bytes());
+    if let Some(cn) = client_nonce {
+        h.update(cn.as_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
 /// Complete, self-contained cryptographic Proof of Geography bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeoProofBundle {
@@ -129,6 +157,14 @@ pub struct VerificationPolicy {
     /// Optional minimum distinct ISO-2 Anchor countries required across verified receipts (default 0).
     #[serde(default)]
     pub min_distinct_countries: usize,
+    /// Optional verifier-supplied freshness nonce expected in `bundle.client_nonce_hex` AND
+    /// cryptographically committed inside `bundle.epoch_challenge_hex` (prevents replaying old
+    /// bundles or mutating the unsigned `client_nonce_hex` field).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_client_nonce: Option<String>,
+    /// Optional exact `epoch_challenge_hex` required by the verifier (rejects replay across epochs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_epoch_challenge_hex: Option<String>,
 }
 
 impl Default for VerificationPolicy {
@@ -148,6 +184,8 @@ impl Default for VerificationPolicy {
             excluded_anchor_countries: Vec::new(),
             allowed_anchor_countries: None,
             min_distinct_countries: 0,
+            expected_client_nonce: None,
+            expected_epoch_challenge_hex: None,
         }
     }
 }
@@ -267,6 +305,51 @@ pub fn verify_proof_bundle(
             bundle.created_at_unix_s - now_unix_s,
             max_future_skew
         ));
+    }
+
+    // 1B. Verifier-enforced challenge / client-nonce freshness binding (rejects replay & unsigned field tampering).
+    if let Some(ref exp_epoch) = policy.expected_epoch_challenge_hex {
+        let exp = exp_epoch.trim();
+        if exp.is_empty() || !bundle.epoch_challenge_hex.trim().eq_ignore_ascii_case(exp) {
+            failure_reasons.push(
+                "Proof epoch_challenge_hex does not match policy expected_epoch_challenge_hex (replay/mismatch rejected)"
+                    .into(),
+            );
+        }
+    }
+    if let Some(ref exp_nonce) = policy.expected_client_nonce {
+        if exp_nonce.is_empty() {
+            failure_reasons.push("Policy expected_client_nonce must not be empty".into());
+        } else {
+            let nonce_matches = bundle
+                .client_nonce_hex
+                .as_deref()
+                .map(|actual| actual == exp_nonce.as_str())
+                .unwrap_or(false);
+            if !nonce_matches {
+                failure_reasons.push(
+                    "Proof missing or mismatched client_nonce_hex (freshness check failed)".into(),
+                );
+            } else {
+                let hour_bucket = bundle.created_at_unix_s / 3600;
+                let mut candidate_buckets = vec![hour_bucket];
+                if bundle.created_at_unix_s % 3600 < 60 && hour_bucket > 0 {
+                    candidate_buckets.push(hour_bucket - 1);
+                }
+                let epoch_commits_nonce = candidate_buckets.into_iter().any(|hb| {
+                    let v2 = hex::encode(compute_epoch_challenge_v2(hb, Some(exp_nonce)));
+                    let v1 = hex::encode(compute_epoch_challenge_v1_legacy(hb, Some(exp_nonce)));
+                    bundle.epoch_challenge_hex.trim().eq_ignore_ascii_case(&v2)
+                        || bundle.epoch_challenge_hex.trim().eq_ignore_ascii_case(&v1)
+                });
+                if !epoch_commits_nonce {
+                    failure_reasons.push(
+                        "Proof epoch_challenge_hex does not cryptographically commit to expected_client_nonce (unsigned JSON field tampering or replay rejected)"
+                            .into(),
+                    );
+                }
+            }
+        }
     }
 
     // 2. Verify Prover TEE Remote Attestation Quote & binding to `epoch_challenge_hex`.
@@ -1154,5 +1237,146 @@ mod tests {
         assert!(tampered
             .verify(&issuer_pk_hex, None, None, Some("RU"), false, now + 100, Some(10))
             .is_err());
+    }
+
+    #[test]
+    fn test_expected_client_nonce_and_epoch_freshness_enforcement() {
+        let now = 1_760_000_000u64;
+        let hour_bucket = now / 3600;
+        let tokyo = LatLon::new(35.6762, 139.6503);
+        let anchor_specs = vec![
+            ("aws-ap-northeast-1", "aws", 35.6895, 139.6917, "JP"),
+            ("gcp-asia-northeast1", "gcp", 35.6528, 139.8395, "JP"),
+            ("azure-japaneast", "azure", 35.6812, 139.7671, "JP"),
+            ("oci-ap-tokyo-1", "oci", 35.7100, 139.7300, "JP"),
+        ];
+        let mut keys = Vec::new();
+        let mut anchors = Vec::new();
+        for (id, cloud, lat, lon, cc) in &anchor_specs {
+            let sk = SigningKey::generate(&mut OsRng);
+            let pk_hex = hex::encode(sk.verifying_key().to_bytes());
+            keys.push((id.to_string(), cloud.to_string(), sk));
+            anchors.push(AnchorDescriptor {
+                anchor_id: (*id).into(),
+                cloud_provider: (*cloud).into(),
+                region: "tokyo".into(),
+                city: "Tokyo".into(),
+                country_code: Some((*cc).into()),
+                tee_vendor: TeeVendor::SoftwareDev,
+                instance_type: "dev".into(),
+                location: LatLon::new(*lat, *lon),
+                endpoint_tcp: "127.0.0.1:7443".into(),
+                endpoint_udp: "127.0.0.1:7444".into(),
+                https_url: None,
+                public_key_hex: pk_hex,
+                failure_domain: None,
+                asn: None,
+                diagnostic_only: false,
+                coordinate_basis: None,
+            });
+        }
+        let grid = AnchorGrid {
+            version: "1.0".into(),
+            grid_name: "freshness-test".into(),
+            description: "freshness test".into(),
+            anchors,
+        };
+        let kp = WorkloadKeypair::generate();
+        let tee = SoftwareDevProvider::new("dd".repeat(32));
+
+        let mk_bundle_with_epoch = |epoch: [u8; 32], client_nonce: Option<String>| -> GeoProofBundle {
+            let epoch_hex = hex::encode(epoch);
+            let mut q = tee.attest(&kp.public_key_bytes(), &epoch, None).unwrap();
+            q.generated_at_unix_s = now;
+            let mut receipts = Vec::new();
+            for (aid, cloud, sk) in &keys {
+                let mut r = AnchorReceipt {
+                    anchor_id: aid.clone(),
+                    cloud_provider: cloud.clone(),
+                    prover_pk_hex: kp.public_key_hex(),
+                    workload_measurement_hex: q.workload_measurement_hex.clone(),
+                    epoch_challenge_hex: epoch_hex.clone(),
+                    prover_observed_ip: "203.0.113.10".into(),
+                    rtt_min_us: 1_500,
+                    rtt_p50_us: 1_700,
+                    rtt_samples_us: vec![1_500, 1_700, 1_900],
+                    measured_at_unix_s: now,
+                    anchor_signature_hex: String::new(),
+                };
+                r.sign(sk);
+                receipts.push(r);
+            }
+            GeoProofBundle {
+                version: 1,
+                epoch_challenge_hex: epoch_hex,
+                client_nonce_hex: client_nonce,
+                target_location: tokyo,
+                required_radius_km: 500.0,
+                prover_quote: q,
+                receipts,
+                calibrated_velocity_km_per_s: None,
+                prev_chain_hash_hex: None,
+                chain_seq: 1,
+                created_at_unix_s: now,
+            }
+        };
+
+        let fresh_nonce = "9f86d081884c7d659a2feaa0c55ad015";
+        let v2_epoch = compute_epoch_challenge_v2(hour_bucket, Some(fresh_nonce));
+        let v2_bundle = mk_bundle_with_epoch(v2_epoch, Some(fresh_nonce.into()));
+
+        // 1. Valid SHA-256 v2 client nonce + expected_epoch_challenge_hex passes!
+        let mut pol = VerificationPolicy {
+            tee_policy: AttestationPolicy::allow_dev_software(),
+            min_anchors: 4,
+            min_cloud_providers: 3,
+            max_byzantine: 1,
+            expected_client_nonce: Some(fresh_nonce.into()),
+            expected_epoch_challenge_hex: Some(hex::encode(v2_epoch)),
+            ..Default::default()
+        };
+        let rep_ok = verify_proof_bundle(&v2_bundle, &grid, &pol, now + 5).unwrap();
+        assert!(rep_ok.overall_valid, "expected v2 nonce bundle to pass: {:?}", rep_ok.failure_reasons);
+
+        // 2. Valid legacy BLAKE3 v1 client nonce also passes when expected_client_nonce is set!
+        let v1_epoch = compute_epoch_challenge_v1_legacy(hour_bucket, Some(fresh_nonce));
+        let v1_bundle = mk_bundle_with_epoch(v1_epoch, Some(fresh_nonce.into()));
+        pol.expected_epoch_challenge_hex = None;
+        let rep_v1 = verify_proof_bundle(&v1_bundle, &grid, &pol, now + 5).unwrap();
+        assert!(rep_v1.overall_valid, "expected legacy v1 nonce bundle to pass: {:?}", rep_v1.failure_reasons);
+
+        // 3. Replaying a bundle minted WITHOUT client_nonce fails closed!
+        let old_epoch = compute_epoch_challenge_v2(hour_bucket, None);
+        let old_bundle = mk_bundle_with_epoch(old_epoch, None);
+        let rep_missing = verify_proof_bundle(&old_bundle, &grid, &pol, now + 5).unwrap();
+        assert!(!rep_missing.overall_valid, "bundle missing client_nonce_hex MUST fail");
+        assert!(rep_missing.failure_reasons.iter().any(|r| r.contains("client_nonce_hex")));
+
+        // 4. Adversarial JSON tampering: attacker edits unsigned `client_nonce_hex` on an old bundle
+        //    WITHOUT re-running TEE attestation / Anchor receipts -> MUST fail cryptographic commitment check!
+        let mut tampered_bundle = old_bundle.clone();
+        tampered_bundle.client_nonce_hex = Some(fresh_nonce.into());
+        let rep_tampered = verify_proof_bundle(&tampered_bundle, &grid, &pol, now + 5).unwrap();
+        assert!(!rep_tampered.overall_valid, "tampered unsigned client_nonce_hex MUST fail");
+        assert!(rep_tampered
+            .failure_reasons
+            .iter()
+            .any(|r| r.contains("does not cryptographically commit")));
+
+        // 5. Wrong expected_epoch_challenge_hex fails closed!
+        let pol_wrong_epoch = VerificationPolicy {
+            tee_policy: AttestationPolicy::allow_dev_software(),
+            min_anchors: 4,
+            min_cloud_providers: 3,
+            max_byzantine: 1,
+            expected_epoch_challenge_hex: Some("11".repeat(32)),
+            ..Default::default()
+        };
+        let rep_wrong_epoch = verify_proof_bundle(&v2_bundle, &grid, &pol_wrong_epoch, now + 5).unwrap();
+        assert!(!rep_wrong_epoch.overall_valid, "wrong epoch_challenge_hex MUST fail");
+        assert!(rep_wrong_epoch
+            .failure_reasons
+            .iter()
+            .any(|r| r.contains("expected_epoch_challenge_hex")));
     }
 }

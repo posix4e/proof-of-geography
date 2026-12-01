@@ -11,13 +11,13 @@ use chrono::Utc;
 use clap::Parser;
 use pog_geo::LatLon;
 use pog_proto::{
-    anchor_handshake_attestation_policy, bind_low_latency_udp, compute_gpu_execution_digest,
-    compute_inference_output_hash, compute_inference_request_hash, encode_udp_punch,
-    finish_phase1_client, respond_once_udp, select_committee, start_phase1_client,
-    verify_tls_cert_binding, AnchorDescriptor, AnchorGrid, AnchorReceipt, CommitteeConfig,
-    ConfidentialInferenceReceipt, GeoProofBundle, InferenceClaimType, InferenceExecutionMode,
-    Phase1ClientState, Phase1InitResponse, TlsSessionBinding, CLAIM_MODE_PROVER_ONLY,
-    HTTP_HEADER_POG_CLAIM_MODE, HTTP_HEADER_POG_PROOF, TLS_EXPORTER_LABEL,
+    anchor_handshake_attestation_policy, bind_low_latency_udp, compute_epoch_challenge_v2,
+    compute_gpu_execution_digest, compute_inference_output_hash, compute_inference_request_hash,
+    encode_udp_punch, finish_phase1_client, respond_once_udp, select_committee,
+    start_phase1_client, verify_tls_cert_binding, AnchorDescriptor, AnchorGrid, AnchorReceipt,
+    CommitteeConfig, ConfidentialInferenceReceipt, GeoProofBundle, InferenceClaimType,
+    InferenceExecutionMode, Phase1ClientState, Phase1InitResponse, TlsSessionBinding,
+    CLAIM_MODE_PROVER_ONLY, HTTP_HEADER_POG_CLAIM_MODE, HTTP_HEADER_POG_PROOF, TLS_EXPORTER_LABEL,
 };
 use pog_tee::{auto_detect_provider, GpuAttestationBinding, TeeProvider, WorkloadKeypair};
 use serde::Deserialize;
@@ -528,13 +528,7 @@ async fn run_pog_round(
 ) -> Result<GeoProofBundle> {
     let now = Utc::now().timestamp().max(0) as u64;
     let hour_bucket = now / 3600;
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"pog-epoch-v1");
-    hasher.update(&hour_bucket.to_le_bytes());
-    if let Some(ref cn) = client_nonce {
-        hasher.update(cn.as_bytes());
-    }
-    let epoch_challenge = *hasher.finalize().as_bytes();
+    let epoch_challenge = compute_epoch_challenge_v2(hour_bucket, client_nonce.as_deref());
     let epoch_hex = hex::encode(epoch_challenge);
 
     let pk_bytes = state.keypair.public_key_bytes();

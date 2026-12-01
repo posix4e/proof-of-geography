@@ -369,4 +369,51 @@ test("v0.2.0 parity: Rust-signed X-PoG-Lease cross-verification, verifier overri
   );
   assert.ok(exclJp.unverifiedReceipts.some((u) => u.reason.includes("country JP")));
   assert.equal(exclJp.distinctCountries, 1);
+
+  // 5. Verifier-enforced expectedEpochChallengeHex & expectedClientNonce cryptographic binding
+  const matchEpoch = verifyProof(
+    fixture.honest_tokyo_header,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      expectedEpochChallengeHex: honestBundle.epoch_challenge_hex,
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(matchEpoch.overallValid, true);
+
+  const wrongEpoch = verifyProof(
+    fixture.honest_tokyo_header,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      expectedEpochChallengeHex: "11".repeat(32),
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(wrongEpoch.overallValid, false);
+  assert.ok(wrongEpoch.failureReasons.some((r) => r.includes("expectedEpochChallengeHex")));
+
+  // Unsigned JSON tampering: bundle carries client_nonce_hex="client-handshake-nonce-deadbeef"
+  // whose epoch_challenge_hex does NOT commit via computeEpochChallengeV2 -> MUST fail closed!
+  const tamperedNonce = verifyProof(
+    fixture.honest_tokyo_header,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      expectedClientNonce: "client-handshake-nonce-deadbeef",
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(tamperedNonce.overallValid, false);
+  assert.ok(tamperedNonce.failureReasons.some((r) => r.includes("does not cryptographically commit")));
 });

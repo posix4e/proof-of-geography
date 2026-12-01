@@ -283,6 +283,52 @@ class TestPogVerifierPythonSDK(unittest.TestCase):
         self.assertTrue(any("country JP" in u.reason for u in excl.unverified_receipts))
         self.assertEqual(excl.distinct_countries, 1)
 
+        # Verifier-enforced expected_epoch_challenge_hex & expected_client_nonce
+        match_ep = verify_proof(
+            fx["honest_tokyo_header"],
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                expected_epoch_challenge_hex=honest_bundle["epoch_challenge_hex"],
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertTrue(match_ep.overall_valid)
+
+        wrong_ep = verify_proof(
+            fx["honest_tokyo_header"],
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                expected_epoch_challenge_hex="11" * 32,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(wrong_ep.overall_valid)
+        self.assertTrue(any("expected_epoch_challenge_hex" in r for r in wrong_ep.failure_reasons))
+
+        # Unsigned JSON tampering: matching client_nonce_hex without matching epoch commitment MUST fail!
+        tampered_nc = verify_proof(
+            fx["honest_tokyo_header"],
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                expected_client_nonce="client-handshake-nonce-deadbeef",
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(tampered_nc.overall_valid)
+        self.assertTrue(any("cryptographically commit" in r for r in tampered_nc.failure_reasons))
+
 
 if __name__ == "__main__":
     unittest.main()

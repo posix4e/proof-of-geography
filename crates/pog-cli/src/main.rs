@@ -13,14 +13,15 @@ use pog_geo::{
 use pog_log::{build_router, ContinuousGeoLog};
 use pog_proto::{
     anchor_handshake_attestation_policy, bind_low_latency_udp, compute_challenge_mac,
-    encode_udp_punch, finish_phase1_client, issue_coarse_jurisdiction_lease, respond_once_udp,
-    select_committee, start_phase1_client, verify_anchor_fresh_attestation,
-    verify_anchor_info_identity, verify_inference_location_claim, verify_proof_bundle,
-    AnchorDescriptor, AnchorEndorsement, AnchorFreshAttestResponse, AnchorGrid, AnchorLiveInfo,
-    AnchorReceipt, ChipRegistry, CoarseJurisdictionLease, CommitteeConfig,
-    ConfidentialInferenceReceipt, ExpectedInferenceRequest, GeoProofBundle,
-    InferenceVerificationPolicy, Phase1ClientState, Phase1InitResponse, RegisteredChipPolicy,
-    SignedNetworkRegistry, VerificationPolicy, HTTP_HEADER_POG_LEASE,
+    compute_epoch_challenge_v2, encode_udp_punch, finish_phase1_client,
+    issue_coarse_jurisdiction_lease, respond_once_udp, select_committee, start_phase1_client,
+    verify_anchor_fresh_attestation, verify_anchor_info_identity,
+    verify_inference_location_claim, verify_proof_bundle, AnchorDescriptor, AnchorEndorsement,
+    AnchorFreshAttestResponse, AnchorGrid, AnchorLiveInfo, AnchorReceipt, ChipRegistry,
+    CoarseJurisdictionLease, CommitteeConfig, ConfidentialInferenceReceipt,
+    ExpectedInferenceRequest, GeoProofBundle, InferenceVerificationPolicy, Phase1ClientState,
+    Phase1InitResponse, RegisteredChipPolicy, SignedNetworkRegistry, VerificationPolicy,
+    HTTP_HEADER_POG_LEASE,
 };
 use pog_tee::{
     auto_detect_provider, compute_gpu_puf_challenge_seed, verify_gpu_physical_fingerprint,
@@ -98,6 +99,12 @@ enum Commands {
         /// Positive allowed jurisdiction polygons (built-in codes: US-CONUS, EU-CORE, JP — or path to GeoPolygon JSON).
         #[arg(long)]
         allowed_polygon: Vec<String>,
+        /// Verifier-supplied freshness nonce expected in `bundle.client_nonce_hex` and committed inside `epoch_challenge_hex`.
+        #[arg(long)]
+        expected_client_nonce: Option<String>,
+        /// Exact `epoch_challenge_hex` required for this verification.
+        #[arg(long)]
+        expected_epoch_challenge: Option<String>,
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
     },
@@ -194,6 +201,9 @@ enum Commands {
         /// Allow software-dev TEE fallback on THIS probing machine (e.g., laptop); Anchors still use real hardware SEV-SNP!
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
+        /// Optional caller-supplied freshness nonce bound into `epoch_challenge_hex` via SHA-256 (`pog-epoch-v2`).
+        #[arg(long)]
+        client_nonce: Option<String>,
         /// Optional path to write the live signed GeoProofBundle JSON.
         #[arg(long)]
         out_bundle: Option<PathBuf>,
@@ -472,6 +482,8 @@ async fn main() -> Result<()> {
             min_distinct_countries,
             restricted_polygon,
             allowed_polygon,
+            expected_client_nonce,
+            expected_epoch_challenge,
             allow_dev_tee,
         } => run_verify(VerifyArgs {
             grid_path: grid,
@@ -485,6 +497,8 @@ async fn main() -> Result<()> {
             min_distinct_countries,
             restricted_polygon,
             allowed_polygon,
+            expected_client_nonce,
+            expected_epoch_challenge,
             allow_dev_tee,
         }),
         Commands::VerifyInference {
@@ -544,6 +558,7 @@ async fn main() -> Result<()> {
             rounds,
             all_anchors,
             allow_dev_tee,
+            client_nonce,
             out_bundle,
             print_header,
         } => {
@@ -554,6 +569,7 @@ async fn main() -> Result<()> {
                 rounds,
                 all_anchors,
                 allow_dev_tee,
+                client_nonce,
                 out_bundle,
                 print_header,
             )
@@ -1358,6 +1374,8 @@ struct VerifyArgs {
     min_distinct_countries: usize,
     restricted_polygon: Vec<String>,
     allowed_polygon: Vec<String>,
+    expected_client_nonce: Option<String>,
+    expected_epoch_challenge: Option<String>,
     allow_dev_tee: bool,
 }
 
@@ -1423,7 +1441,7 @@ fn run_verify(args: VerifyArgs) -> Result<()> {
     } else {
         anyhow::bail!("Provide either --bundle-json or --header-value");
     };
-    let policy = build_verification_policy(
+    let mut policy = build_verification_policy(
         args.allow_dev_tee,
         args.expected_location,
         args.max_radius_km,
@@ -1434,6 +1452,8 @@ fn run_verify(args: VerifyArgs) -> Result<()> {
         &args.restricted_polygon,
         &args.allowed_polygon,
     )?;
+    policy.expected_client_nonce = args.expected_client_nonce;
+    policy.expected_epoch_challenge_hex = args.expected_epoch_challenge;
     let now = Utc::now().timestamp() as u64;
     let report = verify_proof_bundle(&bundle, &grid, &policy, now)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1867,6 +1887,7 @@ async fn run_probe_live(
     rounds: u16,
     all_anchors: bool,
     allow_dev_tee: bool,
+    client_nonce: Option<String>,
     out_bundle: Option<PathBuf>,
     print_header: bool,
 ) -> Result<()> {
@@ -1874,7 +1895,11 @@ async fn run_probe_live(
     let tee_provider = auto_detect_provider(None, allow_dev_tee)?;
     let keypair = WorkloadKeypair::generate();
     let now = Utc::now().timestamp().max(0) as u64;
-    let epoch = *blake3::hash(format!("live-probe-{now}").as_bytes()).as_bytes();
+    let epoch = if let Some(ref cn) = client_nonce {
+        compute_epoch_challenge_v2(now / 3600, Some(cn))
+    } else {
+        *blake3::hash(format!("live-probe-{now}").as_bytes()).as_bytes()
+    };
     let epoch_hex = hex::encode(epoch);
     let prover_quote = tee_provider.attest(&keypair.public_key_bytes(), &epoch, None)?;
 
@@ -1966,7 +1991,7 @@ async fn run_probe_live(
     let bundle = GeoProofBundle {
         version: 1,
         epoch_challenge_hex: epoch_hex,
-        client_nonce_hex: None,
+        client_nonce_hex: client_nonce.clone(),
         target_location: target,
         required_radius_km,
         prover_quote,

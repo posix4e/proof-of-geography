@@ -9,9 +9,9 @@ pub mod vsock;
 pub mod wire;
 
 pub use bundle::{
-    verify_proof_bundle, AnchorObservedIp, ChipRegistry, GeoProofBundle, ProofStatus,
-    ProofVerificationReport, RegisteredChipPolicy, UnverifiedReceiptRecord, VerificationPolicy,
-    HTTP_HEADER_POG_PROOF,
+    compute_epoch_challenge_v1_legacy, compute_epoch_challenge_v2, verify_proof_bundle,
+    AnchorObservedIp, ChipRegistry, GeoProofBundle, ProofStatus, ProofVerificationReport,
+    RegisteredChipPolicy, UnverifiedReceiptRecord, VerificationPolicy, HTTP_HEADER_POG_PROOF,
 };
 pub use committee::{
     infer_country_code_from_city_or_region, select_committee, AnchorDescriptor, AnchorEligibility,

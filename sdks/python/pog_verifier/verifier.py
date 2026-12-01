@@ -53,6 +53,8 @@ class VerificationPolicy:
     excluded_anchor_countries: list[str] = field(default_factory=list)
     allowed_anchor_countries: list[str] | None = None
     min_distinct_countries: int = 0
+    expected_client_nonce: str | None = None
+    expected_epoch_challenge_hex: str | None = None
 
 
 @dataclass
@@ -377,6 +379,15 @@ def receipt_signing_digest(r: dict[str, Any]) -> bytes:
     return h.digest()
 
 
+def compute_epoch_challenge_v2(hour_bucket: int, client_nonce: str | None = None) -> str:
+    h = hashlib.sha256()
+    h.update(b"pog-epoch-v2")
+    h.update(struct.pack("<Q", int(hour_bucket)))
+    if client_nonce is not None:
+        h.update(client_nonce.encode("utf-8"))
+    return h.hexdigest()
+
+
 def decode_proof_header(header_value: str) -> dict[str, Any]:
     s = header_value.strip()
     pad = "=" * ((4 - len(s) % 4) % 4)
@@ -402,6 +413,27 @@ def verify_proof(
         failures.append("proof expired")
     if created_at > now + pol.max_future_skew_seconds:
         failures.append("proof timestamp in future")
+
+    if pol.expected_epoch_challenge_hex is not None:
+        exp_epoch = pol.expected_epoch_challenge_hex.strip().lower()
+        if not exp_epoch or str(bundle.get("epoch_challenge_hex", "")).strip().lower() != exp_epoch:
+            failures.append("proof epoch_challenge_hex does not match policy expected_epoch_challenge_hex")
+    if pol.expected_client_nonce is not None:
+        exp_nonce = pol.expected_client_nonce
+        if not exp_nonce:
+            failures.append("policy expected_client_nonce must not be empty")
+        elif bundle.get("client_nonce_hex") != exp_nonce:
+            failures.append("proof missing or mismatched client_nonce_hex (freshness check failed)")
+        else:
+            hb = created_at // 3600
+            buckets = [hb]
+            if created_at % 3600 < 60 and hb > 0:
+                buckets.append(hb - 1)
+            got_epoch = str(bundle.get("epoch_challenge_hex", "")).strip().lower()
+            if not any(compute_epoch_challenge_v2(b, exp_nonce) == got_epoch for b in buckets):
+                failures.append(
+                    "proof epoch_challenge_hex does not cryptographically commit to expected_client_nonce"
+                )
 
     q = bundle["prover_quote"]
     prover_is_hw = q.get("vendor") != "SoftwareDev"

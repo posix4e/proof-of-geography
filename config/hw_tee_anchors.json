@@ -609,7 +609,7 @@
       },
       "endpoint_tcp": "34.2.145.119:7443",
       "endpoint_udp": "34.2.145.119:7444",
-      "public_key_hex": "604f1d7d4395d159c3ecad877a60e34ed94a67cb00f55de0d28cce1062ec28be"
+      "public_key_hex": "1206a38a83415ab678d75c8b886e2d970209c9fe27e5b78c3cca172d27d11439"
     },
     {
       "anchor_id": "gcp-europe-west2-london",
@@ -625,7 +625,7 @@
       },
       "endpoint_tcp": "35.214.10.90:7443",
       "endpoint_udp": "35.214.10.90:7444",
-      "public_key_hex": "3ecb3a034b88351d1cf2eaa7557ea4a811b634bb4f3422f54f3a926f489e2e3f"
+      "public_key_hex": "a9daa2dfc14211886a77dcf9024e787169f49a96bb8a4f321cb12d5acdb8b244"
     },
     {
       "anchor_id": "gcp-europe-west3-frankfurt",
@@ -641,7 +641,7 @@
       },
       "endpoint_tcp": "35.207.136.128:7443",
       "endpoint_udp": "35.207.136.128:7444",
-      "public_key_hex": "e589fa33383272051c109ba67ca88a477ee9e458c3499a7114d3c27af0da1a10"
+      "public_key_hex": "51f0bf592556f722f8c8a6e99228d4f9f30ff1a7462213a61f8cc6f72c44297c"
     },
     {
       "anchor_id": "gcp-europe-west4-netherlands",
@@ -657,7 +657,7 @@
       },
       "endpoint_tcp": "35.214.132.111:7443",
       "endpoint_udp": "35.214.132.111:7444",
-      "public_key_hex": "ab4b5d0b6f0c7de2668c3115c5ed6e45629c293360a403479cb5590c134e0d0e"
+      "public_key_hex": "61e8223be7ae1e2a974d3f95a9979aea315cc3433090949aa9214448abd18ba7"
     },
     {
       "anchor_id": "gcp-us-central1-iowa",
@@ -673,7 +673,7 @@
       },
       "endpoint_tcp": "35.209.22.219:7443",
       "endpoint_udp": "35.209.22.219:7444",
-      "public_key_hex": "40387149d7fb0e003aa3e88c2c44ea8921d4cbfea6a307e67be2f290f1b4feaa"
+      "public_key_hex": "f50fc03c6b08490ebc0a5404ddf5d1d653f80d6657c61ffb7792f71dd507ed1d"
     },
     {
       "anchor_id": "gcp-us-east4-ashburn",
@@ -689,7 +689,7 @@
       },
       "endpoint_tcp": "34.4.37.46:7443",
       "endpoint_udp": "34.4.37.46:7444",
-      "public_key_hex": "d7f07f82af4d4786b33136817af72aa35dfae022ef67d37d27c1f1ca42a20041"
+      "public_key_hex": "caead36c65b6d36ab4ed65f5338086b2fc27121c3b7b6f2e595a655931b5c229"
     },
     {
       "anchor_id": "gcp-us-west1-oregon",
@@ -705,7 +705,7 @@
       },
       "endpoint_tcp": "34.3.99.152:7443",
       "endpoint_udp": "34.3.99.152:7444",
-      "public_key_hex": "78140af17f726be124393c079200c24ff38c01f3195e478fbf95fccda02d2e7e"
+      "public_key_hex": "bf4f914e19fe71ccff26cb20bdc19f88a435e1f2cbd85344a45ddf747ec52a82"
     }
   ]
 }

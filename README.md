@@ -41,12 +41,13 @@ Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
 
 ### 2. Probe Your Machine Against the Live 44-Node Hardware Constellation
 1. **In your browser (zero install):** Open **[https://proofofgeography.com](https://proofofgeography.com)** and click **⚡ Locate Me Live** (or **🕵️ Try to Spoof** / **🔐 Verify**).
-2. **From your terminal (full cryptographic UDP `BLAKE3-MAC` + Ed25519 receipts):**
+2. **From a Hardware TEE server (full cryptographic UDP `BLAKE3-MAC` + Ed25519 receipts):**
    ```bash
    cargo run --release --bin pog-cli -- probe-live \
      --grid config/public_anchors.json \
-     --rounds 12 --allow-dev-tee
+     --rounds 12
    ```
+   *(All 44 live production anchors strictly enforce hardware TEE attestation and reject `--allow-dev-tee` / `SoftwareDev` provers. To run offline simulations from a non-TEE laptop, run `cargo run --release --bin pog-cli -- simulate`.)*
 3. **Audit the live 44-Node Hardware Constellation (fail-closed against pinned operator root key):**
    ```bash
    cargo run --release --bin pog-cli -- network audit-live \

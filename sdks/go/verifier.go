@@ -175,6 +175,8 @@ type VerificationPolicy struct {
 	ExcludedAnchorCountries     []string
 	AllowedAnchorCountries      []string
 	MinDistinctCountries        int
+	ExpectedClientNonce         string
+	ExpectedEpochChallengeHex   string
 }
 
 type CoreResult struct {
@@ -604,6 +606,18 @@ func ReceiptSigningDigest(r AnchorReceipt) [32]byte {
 	return out
 }
 
+func ComputeEpochChallengeV2(hourBucket uint64, clientNonce string) string {
+	h := sha256.New()
+	h.Write([]byte("pog-epoch-v2"))
+	var b8 [8]byte
+	binary.LittleEndian.PutUint64(b8[:], hourBucket)
+	h.Write(b8[:])
+	if clientNonce != "" {
+		h.Write([]byte(clientNonce))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func DecodeProofHeader(headerValue string) (GeoProofBundle, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(headerValue))
 	if err != nil {
@@ -638,6 +652,35 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 	}
 	if bundle.CreatedAtUnixS > nowUnixS+policy.MaxFutureSkewSeconds {
 		failures = append(failures, "proof timestamp in future")
+	}
+
+	if policy.ExpectedEpochChallengeHex != "" {
+		exp := strings.ToLower(strings.TrimSpace(policy.ExpectedEpochChallengeHex))
+		if exp == "" || strings.ToLower(strings.TrimSpace(bundle.EpochChallengeHex)) != exp {
+			failures = append(failures, "proof epoch_challenge_hex does not match policy ExpectedEpochChallengeHex")
+		}
+	}
+	if policy.ExpectedClientNonce != "" {
+		if bundle.ClientNonceHex == nil || *bundle.ClientNonceHex != policy.ExpectedClientNonce {
+			failures = append(failures, "proof missing or mismatched client_nonce_hex (freshness check failed)")
+		} else {
+			hb := bundle.CreatedAtUnixS / 3600
+			buckets := []uint64{hb}
+			if bundle.CreatedAtUnixS%3600 < 60 && hb > 0 {
+				buckets = append(buckets, hb-1)
+			}
+			gotEpoch := strings.ToLower(strings.TrimSpace(bundle.EpochChallengeHex))
+			committed := false
+			for _, b := range buckets {
+				if ComputeEpochChallengeV2(b, policy.ExpectedClientNonce) == gotEpoch {
+					committed = true
+					break
+				}
+			}
+			if !committed {
+				failures = append(failures, "proof epoch_challenge_hex does not cryptographically commit to ExpectedClientNonce")
+			}
+		}
 	}
 
 	q := bundle.ProverQuote
