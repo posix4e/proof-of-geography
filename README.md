@@ -30,7 +30,7 @@ cd proof-of-geography
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:29c0b177ab7af90d98290d9e60fb7d4a681d9524b70e8e34ec82bab1e2d105c4 \
+  --expected-image-digest sha256:9a16e1dfcc38a7dd7b0d2acd6f7528c92eca5897f5e681a731005d271e8e38ca \
   --require-geo-quorum
 ```
 
@@ -268,7 +268,7 @@ node --test web/test_geo.mjs
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:29c0b177ab7af90d98290d9e60fb7d4a681d9524b70e8e34ec82bab1e2d105c4 \
+  --expected-image-digest sha256:9a16e1dfcc38a7dd7b0d2acd6f7528c92eca5897f5e681a731005d271e8e38ca \
   --require-geo-quorum
 
 # 3. Run the 8-scenario red-team simulation & border-city / anti-smuggling GDOP audits
