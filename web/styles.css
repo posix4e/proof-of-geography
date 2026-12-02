@@ -254,6 +254,43 @@ html, body {
 }
 .paper-card-arrow { color: var(--cyan); font-size: 13px; font-weight: 700; flex-shrink: 0; }
 
+.federated-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(139, 92, 246, 0.09);
+  border: 1px solid rgba(168, 85, 247, 0.34);
+  border-left: 3px solid #a855f7;
+  color: var(--text);
+}
+.federated-card-icon { font-size: 16px; line-height: 1.2; flex-shrink: 0; }
+.federated-card-body { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 3px; }
+.federated-card-body strong { font-size: 11.5px; color: #e9d5ff; letter-spacing: 0.01em; }
+.federated-card-body span {
+  font-size: 10.5px;
+  color: #cbd5e1;
+  line-height: 1.38;
+}
+.federated-card-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 3px;
+}
+.federated-card-links a {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #c4b5fd;
+  text-decoration: none;
+}
+.federated-card-links a:hover {
+  color: #f3e8ff;
+  text-decoration: underline;
+}
+
 /* Responsive desktop (e.g. 1440px -> 1024px) — zero title/tab/button clipping! */
 @media (max-width: 1580px) {
   .brand-sub { display: none; }

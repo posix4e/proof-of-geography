@@ -22,7 +22,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=14" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body>
   <div id="map"></div>
@@ -105,6 +105,19 @@
         </span>
         <span class="paper-card-arrow" aria-hidden="true">↗</span>
       </a>
+
+      <!-- Independent Second Constellation Card (federated multi-operator network) -->
+      <div class="federated-card" id="independent-constellation-card">
+        <span class="federated-card-icon" aria-hidden="true">🛰️</span>
+        <div class="federated-card-body">
+          <strong>Independent 2nd Constellation · pog.easyenclave.com</strong>
+          <span>Separately operated by EasyEnclave (independent root key, 17 tri-cloud Hardware TEEs) — just like GPS + Galileo, anyone can run an independent PoG constellation.</span>
+          <div class="federated-card-links">
+            <a href="https://pog.easyenclave.com/" target="_blank" rel="noopener">Visit pog.easyenclave.com ↗</a>
+            <a href="/?registry=https://pog.easyenclave.com/.well-known/pog-registry">Inspect separately on this map →</a>
+          </div>
+        </div>
+      </div>
 
       <!-- Honest Attestation & Diagnostic Provenance Banner -->
       <div id="attestation-banner" class="disclaimer-box">
@@ -357,7 +370,11 @@ console.log(surf.peaks, surf.moreLikelyAreaKm2);</pre>
           <span>4. Self-Host Your Own Independent Constellation (<code>?registry=&lt;url&gt;</code>)</span>
           <button class="copy-btn" data-copy="cmd-selfhost" type="button">Copy</button>
         </div>
-        <pre id="cmd-selfhost"># 1. Generate your own offline operator root key (separate from proofofgeography.com)
+        <pre id="cmd-selfhost"># Live independent 2nd constellation example (separately operated by EasyEnclave):
+#   Site: https://pog.easyenclave.com/
+#   Map:  https://proofofgeography.com/?registry=https://pog.easyenclave.com/.well-known/pog-registry
+#
+# 1. Generate your own offline operator root key (separate from proofofgeography.com)
 pog-cli network init --network-id pog.example.org --operator "Example Org" \
   --key-out ~/.pog/example-root.key
 

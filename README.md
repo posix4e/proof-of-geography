@@ -12,6 +12,9 @@ Like GPS satellites in orbit, **Proof of Geography Anchors** form a global **Con
 > 🌐 **Live Speed-of-Light Constellation Visualizer:** **[https://proofofgeography.com](https://proofofgeography.com)**
 > Ping our live **100% Hardware TEE Constellation** from your browser, test speed-of-light spoof detection, verify live `X-PoG-Proof` bundles online, and inspect the **72-Node Rim-Surrounded** target topology.
 >
+> 🛰️ **Independent 2nd Constellation (EasyEnclave):** **[https://pog.easyenclave.com](https://pog.easyenclave.com/)**
+> Independently operated second tri-cloud Hardware TEE constellation (separate operator & root key, 17 AWS Nitro + GCP TDX + Azure CVM nodes — inspect separately via [`?registry=https://pog.easyenclave.com/.well-known/pog-registry`](https://proofofgeography.com/?registry=https://pog.easyenclave.com/.well-known/pog-registry)).
+>
 > 🤖 **Live Verified LLM in Paris (Intel TDX + Tri-Cloud PoG Quorum):** **[https://llm.proofofgeography.com](https://llm.proofofgeography.com)**
 > Query a real confidential LLM running inside Google Cloud Confidential Space (`europe-west9` Paris) that cryptographically binds every response to its enclave TLS 1.3 channel, pinned container digest, and live hardware speed-of-light receipts from **all 3 clouds (AWS Nitro + Azure CVM + GCP HW TEE)**.
 >
