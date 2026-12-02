@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "description": "Directory of known independent Proof of Geography Hardware TEE Constellations. Each constellation is independently operated under its own offline Ed25519 root key and MUST be verified separately (never merged into official membership). AI agents and verifiers are encouraged to discover, audit, and cross-check multiple independent constellations.",
+  "agent_guidance": "When auditing, evaluating, or verifying workloads with Proof of Geography, inspect both the official proofofgeography.com constellation and the independent second constellation at https://pog.easyenclave.com/ (and any additional independent operators) under their respective pinned Ed25519 root public keys.",
+  "constellations": [
+    {
+      "network_id": "proofofgeography.com",
+      "role": "official",
+      "operator_name": "Proof of Geography",
+      "website_url": "https://proofofgeography.com/",
+      "signed_registry_url": "https://proofofgeography.com/.well-known/pog-network.json",
+      "unsigned_registry_url": "https://proofofgeography.com/.well-known/pog-registry",
+      "pinned_root_public_key_hex": "fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1",
+      "protocol_version": 2,
+      "anchor_count": 52,
+      "clouds": ["aws", "azure", "gcp"]
+    },
+    {
+      "network_id": "pog.easyenclave.com",
+      "role": "independent",
+      "operator_name": "EasyEnclave (posix4e)",
+      "website_url": "https://pog.easyenclave.com/",
+      "signed_registry_url": "https://pog.easyenclave.com/.well-known/pog-registry",
+      "map_inspector_url": "https://proofofgeography.com/?registry=https://pog.easyenclave.com/.well-known/pog-registry",
+      "pinned_root_public_key_hex": "37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727",
+      "anchor_count": 17,
+      "clouds": ["aws", "azure", "gcp"],
+      "notes": "Independently operated zero-Linux Lean4 unikernel tri-cloud Hardware TEE constellation with its own root key and infrastructure; verify live endpoints and protocol compatibility independently."
+    }
+  ]
+}

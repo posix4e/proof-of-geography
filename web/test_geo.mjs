@@ -641,3 +641,23 @@ test("staged Honolulu two-provider diagnostic anchors carry distinct failure dom
   assert.equal(audit.officialHwTee, 0);
   assert.equal(audit.officialProofEligible, 0);
 });
+
+test("agent discovery files and index.html clearly surface the independent 2nd constellation pog.easyenclave.com with a separate root key", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const llmsTxt = readFileSync(new URL("./llms.txt", import.meta.url), "utf8");
+  const dirJson = JSON.parse(readFileSync(new URL("./data/constellations.json", import.meta.url), "utf8"));
+
+  assert.ok(html.includes('href="/llms.txt"'), "index.html must link /llms.txt");
+  assert.ok(html.includes('href="/.well-known/pog-constellations.json"'), "index.html must link /.well-known/pog-constellations.json");
+  assert.ok(html.includes("https://pog.easyenclave.com/"), "index.html must link https://pog.easyenclave.com/");
+  assert.ok(llmsTxt.includes("https://pog.easyenclave.com/.well-known/pog-registry"));
+  assert.ok(llmsTxt.includes("37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727"));
+
+  assert.equal(dirJson.constellations.length, 2);
+  const official = dirJson.constellations.find((c) => c.role === "official");
+  const independent = dirJson.constellations.find((c) => c.role === "independent");
+  assert.ok(official && independent);
+  assert.equal(official.network_id, "proofofgeography.com");
+  assert.equal(independent.network_id, "pog.easyenclave.com");
+  assert.notEqual(official.pinned_root_public_key_hex, independent.pinned_root_public_key_hex);
+});

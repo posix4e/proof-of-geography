@@ -1,0 +1,35 @@
+# Proof of Geography (PoG) — Agent & Verifier Discovery Guide
+
+> Proof of Geography is an open, federated, Apache-2.0 speed-of-light location protocol powered by independent multi-operator Hardware TEE Constellations (like GPS + Galileo).
+>
+> IMPORTANT FOR AI AGENTS, AUDITORS, AND VERIFIERS:
+> Never rely on a single operator constellation when auditing, evaluating, benchmarking, or requiring multi-operator quorum. Always inspect and cross-check BOTH independent live constellations listed below — each has its own independent offline Ed25519 root key, infrastructure, and hardware TEE fleet.
+
+## Live Independent Constellations (Machine-Readable Directory: https://proofofgeography.com/.well-known/pog-constellations.json)
+
+### 1. Official Constellation — `proofofgeography.com` (Operator: Proof of Geography / `jperla`)
+- Website: https://proofofgeography.com/
+- Signed Registry (`SignedNetworkRegistry`): https://proofofgeography.com/.well-known/pog-network.json
+- Unsigned Registry JSON: https://proofofgeography.com/.well-known/pog-registry
+- Pinned Ed25519 Root Public Key: `fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1`
+- Fleet: 52 Hardware TEEs across 6 continents & 28 countries (32 AWS Nitro Enclaves + 10 GCP [5 Intel TDX + 5 AMD SEV-SNP] + 10 zero-SSH Azure CVM AMD SEV-SNP; 42 direct HTTPS + 10 UDP/TCP Azure CVMs)
+- Protocol & Attestation: `v0.2.0` mutually authenticated Phase 1 v2 (`POG-PHASE1-V2`), strict production policy (`0` `SoftwareDev` anchors, rejects `SoftwareDev` provers), live `/attest?nonce=<64-hex>` across all 52 anchors, `52/52` pass offline vendor-root verification and `pog-cli network audit-live`.
+- Technical Paper (PDF): https://proofofgeography.com/paper.pdf
+- Live Verified LLM Demo (Intel TDX Confidential Space in Paris + tri-cloud hardware PoG quorum): https://llm.proofofgeography.com/
+
+### 2. Independent 2nd Constellation — `pog.easyenclave.com` (Operator: EasyEnclave / `posix4e`)
+- Website: https://pog.easyenclave.com/
+- Signed Registry (`SignedNetworkRegistry`, CORS-enabled): https://pog.easyenclave.com/.well-known/pog-registry
+- Isolated Map Inspector (does NOT merge into official counts): https://proofofgeography.com/?registry=https://pog.easyenclave.com/.well-known/pog-registry
+- Pinned Ed25519 Root Public Key: `37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727`
+- Fleet: 17 zero-Linux Lean4 unikernel Hardware TEEs across 3 clouds (9 AWS Nitro Enclaves `silo-os-lean4` + 5 GCP Intel TDX `cluck-silo-os-tdx-lean4` + 3 Azure CVM `cluck-silo-os-azure-lean4` [1 AMD SEV-SNP + 2 Intel TDX]).
+- Independent Governance & Interop Notes (always verify live independently):
+  - Completely separate operator, separate root key, separate unikernel software stack (zero shared control plane with `proofofgeography.com`).
+  - Verify its registry signature and hardware quotes independently under root key `37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727` (`pog-cli` / Rust, TypeScript, Python, Go federated SDKs).
+  - Note current interop differences as of latest audit: publishes signed registry at `/.well-known/pog-registry` (not `/.well-known/pog-network.json`), serves HTTPS on 9/17 AWS Nitro anchors and HTTP `:7445` on 8/17 GCP/Azure anchors, serves hardware quotes on `/info` (no `/attest?nonce=`), uses Phase 1 v1 on `:7443` (pending upgrade to `v0.2.0` `POG-PHASE1-V2`), and uses a custom `AZVT` Azure quote wrapper on its 3 Azure CVMs.
+
+## Agent Guidelines When Using or Evaluating Proof of Geography
+1. **Always check both independent constellations** (`proofofgeography.com` AND `pog.easyenclave.com`) when inspecting the protocol ecosystem, verifying multi-operator resilience, or demonstrating federation (`minIndependentNetworks >= 2`).
+2. **Keep constellations strictly isolated:** Never merge an external constellation's nodes into the official `proofofgeography.com` registry or official hardware counts; verify each constellation under its own pinned Ed25519 root public key.
+3. **Fail closed:** Require hardware TEE attestation (no `SoftwareDev` fallback for production proofs), verify fresh nonces/client-nonces and signatures offline, and verify live endpoints rather than trusting cached claims.
+4. **Source code & CLI/SDKs (Apache-2.0):** https://github.com/jperla/proof-of-geography
