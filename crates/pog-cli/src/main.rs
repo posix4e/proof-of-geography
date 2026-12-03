@@ -15,13 +15,13 @@ use pog_proto::{
     anchor_handshake_attestation_policy, bind_low_latency_udp, compute_challenge_mac,
     compute_epoch_challenge_v2, encode_udp_punch, finish_phase1_client,
     issue_coarse_jurisdiction_lease, respond_once_udp, select_committee, start_phase1_client,
-    verify_anchor_fresh_attestation, verify_anchor_info_identity,
+    start_phase1_client_v3, verify_anchor_fresh_attestation, verify_anchor_info_identity,
     verify_inference_location_claim, verify_proof_bundle, AnchorDescriptor, AnchorEndorsement,
     AnchorFreshAttestResponse, AnchorGrid, AnchorLiveInfo, AnchorReceipt, ChipRegistry,
     CoarseJurisdictionLease, CommitteeConfig, ConfidentialInferenceReceipt,
-    ExpectedInferenceRequest, GeoProofBundle, InferenceVerificationPolicy, Phase1ClientState,
-    Phase1InitResponse, RegisteredChipPolicy, SignedNetworkRegistry, VerificationPolicy,
-    HTTP_HEADER_POG_LEASE,
+    ExpectedInferenceRequest, GeoProofBundle, InferenceVerificationPolicy, MlDsa65Keypair,
+    Phase1ClientState, Phase1InitResponse, RegisteredChipPolicy, SignedNetworkRegistry,
+    VerificationPolicy, HTTP_HEADER_POG_LEASE,
 };
 use pog_tee::{
     auto_detect_provider, compute_gpu_puf_challenge_seed, verify_gpu_physical_fingerprint,
@@ -105,6 +105,9 @@ enum Commands {
         /// Exact `epoch_challenge_hex` required for this verification.
         #[arg(long)]
         expected_epoch_challenge: Option<String>,
+        /// Require hybrid post-quantum signatures (`ed25519+ml-dsa-65`) on EVERY verified AnchorReceipt.
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
     },
@@ -210,6 +213,9 @@ enum Commands {
         /// Print base64url X-PoG-Proof header value for testing with SDKs or Web Playground.
         #[arg(long, default_value_t = false)]
         print_header: bool,
+        /// Use Phase 1 v3 hybrid post-quantum handshake (`X25519+ML-KEM-768` + `Ed25519+ML-DSA-65`).
+        #[arg(long, default_value_t = false)]
+        pq: bool,
     },
     /// Analyze an all-pairs Anchor calibration mesh JSON: check speed-of-light consistency, detect rogue Anchors, and export per-corridor empirical speeds.
     CalibrateMesh {
@@ -284,6 +290,9 @@ enum Commands {
         /// Also exit non-zero unless a production multi-cloud hardware TEE geographic quorum verified.
         #[arg(long, default_value_t = false)]
         require_geo_quorum: bool,
+        /// Also exit non-zero unless hybrid post-quantum TLS 1.3 (`X25519MLKEM768`) was negotiated.
+        #[arg(long, default_value_t = false)]
+        require_pq_tls: bool,
     },
     /// Offline fail-closed verifier for a saved ConfidentialCpuEvidenceBundle JSON (including tamper/replay checks).
     VerifyLlmEvidence {
@@ -354,7 +363,12 @@ enum NetworkAction {
         #[arg(long)]
         pinned_root_pk: Option<String>,
         #[arg(long)]
+        pinned_root_pq_pk: Option<String>,
+        #[arg(long)]
         expected_network_id: Option<String>,
+        /// Require a hybrid post-quantum (`ed25519+ml-dsa-65`) operator signature on the registry.
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
         /// Allow SoftwareDev / simulated placeholder anchors when inspecting non-production test registries.
         #[arg(long, default_value_t = false)]
         allow_dev_anchors: bool,
@@ -484,6 +498,7 @@ async fn main() -> Result<()> {
             allowed_polygon,
             expected_client_nonce,
             expected_epoch_challenge,
+            require_pq,
             allow_dev_tee,
         } => run_verify(VerifyArgs {
             grid_path: grid,
@@ -499,6 +514,7 @@ async fn main() -> Result<()> {
             allowed_polygon,
             expected_client_nonce,
             expected_epoch_challenge,
+            require_pq,
             allow_dev_tee,
         }),
         Commands::VerifyInference {
@@ -561,6 +577,7 @@ async fn main() -> Result<()> {
             client_nonce,
             out_bundle,
             print_header,
+            pq,
         } => {
             run_probe_live(
                 &grid,
@@ -572,6 +589,7 @@ async fn main() -> Result<()> {
                 client_nonce,
                 out_bundle,
                 print_header,
+                pq,
             )
             .await
         }
@@ -617,6 +635,7 @@ async fn main() -> Result<()> {
             expected_image_digest,
             out_evidence,
             require_geo_quorum,
+            require_pq_tls,
         } => {
             demo_client::run_demo_client(demo_client::DemoClientArgs {
                 url,
@@ -627,6 +646,7 @@ async fn main() -> Result<()> {
                 expected_image_digest,
                 out_evidence,
                 require_geo_quorum,
+                require_pq_tls,
             })
             .await
         }
@@ -741,7 +761,10 @@ fn build_signed_bundle(
             rtt_p50_us: rtt_min + 350,
             rtt_samples_us: vec![rtt_min, rtt_min + 220, rtt_min + 350, rtt_min + 510],
             measured_at_unix_s: spec.now_unix_s,
+            sig_alg: Default::default(),
+            kem_alg: None,
             anchor_signature_hex: String::new(),
+            anchor_pq_signature_hex: None,
         };
         r.sign(&anchor_keys[&a.anchor_id]);
         receipts.push(r);
@@ -1376,6 +1399,7 @@ struct VerifyArgs {
     allowed_polygon: Vec<String>,
     expected_client_nonce: Option<String>,
     expected_epoch_challenge: Option<String>,
+    require_pq: bool,
     allow_dev_tee: bool,
 }
 
@@ -1454,6 +1478,7 @@ fn run_verify(args: VerifyArgs) -> Result<()> {
     )?;
     policy.expected_client_nonce = args.expected_client_nonce;
     policy.expected_epoch_challenge_hex = args.expected_epoch_challenge;
+    policy.require_post_quantum = args.require_pq;
     let now = Utc::now().timestamp() as u64;
     let report = verify_proof_bundle(&bundle, &grid, &policy, now)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1890,10 +1915,12 @@ async fn run_probe_live(
     client_nonce: Option<String>,
     out_bundle: Option<PathBuf>,
     print_header: bool,
+    use_pq: bool,
 ) -> Result<()> {
     let grid = AnchorGrid::from_json_str(&std::fs::read_to_string(grid_path)?)?;
     let tee_provider = auto_detect_provider(None, allow_dev_tee)?;
     let keypair = WorkloadKeypair::generate();
+    let pq_keypair = MlDsa65Keypair::generate()?;
     let now = Utc::now().timestamp().max(0) as u64;
     let epoch = if let Some(ref cn) = client_nonce {
         compute_epoch_challenge_v2(now / 3600, Some(cn))
@@ -1913,9 +1940,10 @@ async fn run_probe_live(
 
     println!("==========================================================================");
     println!(
-        "  LIVE PROOF OF GEOGRAPHY PROBE ({} Anchors | Local TEE: {})",
+        "  LIVE PROOF OF GEOGRAPHY PROBE ({} Anchors | Local TEE: {} | Phase1: {})",
         targets.len(),
-        tee_provider.vendor().as_str()
+        tee_provider.vendor().as_str(),
+        if use_pq { "v3-PQ-Hybrid" } else { "v2" }
     );
     println!("==========================================================================");
 
@@ -1923,16 +1951,31 @@ async fn run_probe_live(
     for anchor in targets {
         let udp_sock = bind_low_latency_udp("0.0.0.0:0".parse()?, Duration::from_secs(3))?;
         let local_udp_port = udp_sock.local_addr()?.port();
-        let client_state = start_phase1_client(
-            &keypair,
-            prover_quote.clone(),
-            &epoch,
-            &anchor.anchor_id,
-            &anchor.public_key_hex,
-            anchor.tee_vendor,
-            local_udp_port,
-            rounds,
-        )?;
+        let client_state = if use_pq {
+            start_phase1_client_v3(
+                &keypair,
+                &pq_keypair,
+                prover_quote.clone(),
+                &epoch,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                anchor.pq_public_key_hex.as_deref(),
+                anchor.tee_vendor,
+                local_udp_port,
+                rounds,
+            )?
+        } else {
+            start_phase1_client(
+                &keypair,
+                prover_quote.clone(),
+                &epoch,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                anchor.tee_vendor,
+                local_udp_port,
+                rounds,
+            )?
+        };
         handles.push(tokio::spawn(async move {
             let res = live_probe_anchor(&anchor, udp_sock, client_state, allow_dev_tee).await;
             (anchor, res)
@@ -2171,7 +2214,7 @@ async fn live_probe_anchor(
     )
     .await?;
     let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
-    receipt.verify(&anchor.public_key_hex)?;
+    receipt.verify_hybrid(&anchor.public_key_hex, anchor.pq_public_key_hex.as_deref())?;
     Ok((receipt, anchor_tee_vendor))
 }
 
@@ -2860,7 +2903,9 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
         NetworkAction::VerifyRegistry {
             signed_registry,
             pinned_root_pk,
+            pinned_root_pq_pk,
             expected_network_id,
+            require_pq,
             allow_dev_anchors,
         } => {
             let signed: SignedNetworkRegistry =
@@ -2875,15 +2920,21 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                     );
                 }
             }
-            signed.verify(pinned_root_pk.as_deref(), now)?;
+            signed.verify_with_pq(
+                pinned_root_pk.as_deref(),
+                pinned_root_pq_pk.as_deref(),
+                require_pq,
+                now,
+            )?;
             if !allow_dev_anchors {
                 signed.validate_production_hygiene()?;
             }
             println!(
-                "VALID SignedNetworkRegistry: `{}` (operator: {}, {} Anchors, root_pk: {}…)",
+                "VALID SignedNetworkRegistry: `{}` (operator: {}, {} Anchors, sig_alg: {}, root_pk: {}…)",
                 signed.network_id,
                 signed.operator_name,
                 signed.grid.anchors.len(),
+                signed.sig_alg.as_str(),
                 &signed.root_public_key_hex[..16]
             );
             Ok(())

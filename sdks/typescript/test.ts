@@ -417,3 +417,122 @@ test("v0.2.0 parity: Rust-signed X-PoG-Lease cross-verification, verifier overri
   assert.equal(tamperedNonce.overallValid, false);
   assert.ok(tamperedNonce.failureReasons.some((r) => r.includes("does not cryptographically commit")));
 });
+
+test("post-quantum crypto-agility: unknown sig_alg/kem_alg fail closed and hybrid ML-DSA-65 hook works", () => {
+  const fixture = JSON.parse(readFileSync("../testdata/fixture.json", "utf8"));
+  const baseBundle = decodeProofHeader(fixture.honest_tokyo_header);
+
+  // 1. Classical bundle has postQuantumVerified=false and fails when requirePostQuantum=true.
+  const classicalRep = verifyProof(
+    baseBundle,
+    fixture.grid,
+    { allowSoftwareDev: true, maxByzantine: 1, minAnchors: 5, minCloudProviders: 3 },
+    fixture.now_unix_s
+  );
+  assert.equal(classicalRep.overallValid, true);
+  assert.equal(classicalRep.postQuantumVerified, false);
+
+  const reqPqOnClassical = verifyProof(
+    baseBundle,
+    fixture.grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      requirePostQuantum: true,
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(reqPqOnClassical.overallValid, false);
+  assert.equal(reqPqOnClassical.postQuantumVerified, false);
+
+  // 2. Unknown sig_alg / kem_alg fails closed!
+  const unknownAlgBundle = structuredClone(baseBundle);
+  unknownAlgBundle.receipts[0].sig_alg = "falcon-999";
+  const repUnknownSig = verifyProof(
+    unknownAlgBundle,
+    fixture.grid,
+    { allowSoftwareDev: true, maxByzantine: 0, minAnchors: baseBundle.receipts.length, minCloudProviders: 3 },
+    fixture.now_unix_s
+  );
+  assert.equal(repUnknownSig.overallValid, false);
+  assert.ok(repUnknownSig.unverifiedReceipts.some((u) => u.reason.includes("Unsupported receipt sig_alg")));
+
+  const unknownKemBundle = structuredClone(baseBundle);
+  unknownKemBundle.receipts[0].kem_alg = "bike-l1";
+  const repUnknownKem = verifyProof(
+    unknownKemBundle,
+    fixture.grid,
+    { allowSoftwareDev: true, maxByzantine: 0, minAnchors: baseBundle.receipts.length, minCloudProviders: 3 },
+    fixture.now_unix_s
+  );
+  assert.equal(repUnknownKem.overallValid, false);
+  assert.ok(repUnknownKem.unverifiedReceipts.some((u) => u.reason.includes("Unsupported receipt kem_alg")));
+
+  // 3. Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with pluggable ML-DSA-65 callback and fails without it under requirePostQuantum!
+  const pqGrid = structuredClone(fixture.grid);
+  for (const a of pqGrid.anchors) a.pq_public_key_hex = "ab".repeat(1952);
+  const pqBundle = structuredClone(baseBundle);
+  for (const r of pqBundle.receipts) {
+    r.sig_alg = "ed25519+ml-dsa-65";
+    r.kem_alg = "x25519+ml-kem-768";
+    r.anchor_pq_signature_hex = "cd".repeat(3309);
+  }
+  const repNoHook = verifyProof(
+    pqBundle,
+    pqGrid,
+    { allowSoftwareDev: true, maxByzantine: 1, minAnchors: 5, minCloudProviders: 3, requirePostQuantum: true },
+    fixture.now_unix_s
+  );
+  assert.equal(repNoHook.overallValid, false);
+
+  let hookCalls = 0;
+  const repWithHook = verifyProof(
+    pqBundle,
+    pqGrid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      requirePostQuantum: true,
+      verifyMlDsa65: (pk, msg, sig) => {
+        hookCalls += 1;
+        return pk.length === 1952 * 2 && msg.length === 32 && sig.length === 3309 * 2;
+      },
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(repWithHook.overallValid, true);
+  assert.equal(repWithHook.postQuantumVerified, true);
+  assert.equal(hookCalls, pqBundle.receipts.length);
+
+  // Tampered/failing ML-DSA-65 callback MUST fail closed!
+  const repBadHook = verifyProof(
+    pqBundle,
+    pqGrid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 1,
+      minAnchors: 5,
+      minCloudProviders: 3,
+      requirePostQuantum: true,
+      verifyMlDsa65: () => false,
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(repBadHook.overallValid, false);
+  assert.equal(repBadHook.postQuantumVerified, false);
+
+  // 4. Lease rejects unknown sig_alg fail-closed!
+  const badLease = structuredClone(fixture.honest_tokyo_lease);
+  badLease.sig_alg = "sphincs-unknown";
+  assert.equal(
+    verifyCoarseJurisdictionLease(badLease, fixture.lease_issuer_pk_hex, {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+    }).valid,
+    false
+  );
+});

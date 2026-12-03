@@ -4,9 +4,21 @@ pub mod cpu_inference;
 pub mod federation;
 pub mod inference;
 pub mod lease;
+pub mod pq;
+#[cfg(feature = "pq-tls")]
+pub mod pq_tls;
 pub mod socket;
 pub mod vsock;
 pub mod wire;
+
+pub use pq::{
+    derive_handshake_keys_v3_hybrid, ml_kem_768_encaps, verify_ml_dsa_65, verify_ml_dsa_65_hex,
+    KemAlgorithm, MlDsa65Keypair, MlKem768Keypair, SignatureAlgorithm, ML_DSA_65_PK_LEN,
+    ML_DSA_65_SIG_LEN, ML_DSA_65_SK_LEN, ML_KEM_768_CT_LEN, ML_KEM_768_EK_LEN, ML_KEM_768_SS_LEN,
+    POG_ML_DSA_65_CONTEXT,
+};
+#[cfg(feature = "pq-tls")]
+pub use pq_tls::{install_pq_tls_provider, pq_ring_crypto_provider, X25519MLKEM768};
 
 pub use bundle::{
     compute_epoch_challenge_v1_legacy, compute_epoch_challenge_v2, verify_proof_bundle,
@@ -56,12 +68,13 @@ pub use vsock::{
     HostToEnclaveMsg, DEFAULT_NITRO_VSOCK_PORT, MAX_VSOCK_FRAME_BYTES, NITRO_PARENT_CID,
 };
 pub use wire::{
-    accept_phase1_anchor, anchor_handshake_attestation_policy, compute_anchor_quote_nonce,
-    compute_challenge_mac, compute_checked_x25519_shared_secret, compute_return_cookie, ct_eq_32,
-    decode_udp_punch, derive_handshake_keys_v2, encode_udp_punch, finish_phase1_client,
-    start_phase1_client, validate_x25519_public_key_bytes, verify_phase1_confirm, AnchorReceipt,
-    ChallengePacket, HandshakeSessionKeys, Phase1AnchorState, Phase1ClientCompleted,
-    Phase1ClientState, Phase1Confirm, Phase1InitRequest, Phase1InitResponse, ProtoError,
-    ResponsePacket, PACKET_SIZE, PHASE1_MAX_ROUNDS, PHASE1_MIN_ROUNDS, PHASE1_PROTOCOL_VERSION,
+    accept_phase1_anchor, accept_phase1_anchor_with_pq, anchor_handshake_attestation_policy,
+    compute_anchor_quote_nonce, compute_challenge_mac, compute_checked_x25519_shared_secret,
+    compute_return_cookie, ct_eq_32, decode_udp_punch, derive_handshake_keys_v2, encode_udp_punch,
+    finish_phase1_client, start_phase1_client, start_phase1_client_v3,
+    validate_x25519_public_key_bytes, verify_phase1_confirm, AnchorReceipt, ChallengePacket,
+    HandshakeSessionKeys, Phase1AnchorState, Phase1ClientCompleted, Phase1ClientState,
+    Phase1Confirm, Phase1InitRequest, Phase1InitResponse, ProtoError, ResponsePacket, PACKET_SIZE,
+    PHASE1_MAX_ROUNDS, PHASE1_MIN_ROUNDS, PHASE1_PROTOCOL_VERSION, PHASE1_PROTOCOL_VERSION_V3,
     PROTOCOL_MAGIC, PROTOCOL_VERSION, PUNCH_PACKET_SIZE, ROLE_ANCHOR, ROLE_PROVER,
 };

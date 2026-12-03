@@ -2,6 +2,7 @@ use crate::bundle::{
     verify_proof_bundle, GeoProofBundle, ProofVerificationReport, VerificationPolicy,
 };
 use crate::committee::{AnchorDescriptor, AnchorGrid};
+use crate::pq::{verify_ml_dsa_65_hex, MlDsa65Keypair, SignatureAlgorithm};
 use crate::wire::ProtoError;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pog_tee::{verify_quote, AttestationPolicy, TeeAttestationQuote, TeeVendor};
@@ -15,11 +16,20 @@ pub struct SignedNetworkRegistry {
     pub version: u8,
     pub network_id: String,
     pub operator_name: String,
+    /// Crypto-agile signature algorithm (`"ed25519"` default, or `"ed25519+ml-dsa-65"` hybrid PQ).
+    #[serde(default, skip_serializing_if = "SignatureAlgorithm::is_ed25519")]
+    pub sig_alg: SignatureAlgorithm,
     pub root_public_key_hex: String,
+    /// Optional NIST FIPS 204 ML-DSA-65 operator root public key hex (1952 bytes) for hybrid PQ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_pq_public_key_hex: Option<String>,
     pub issued_at_unix_s: u64,
     pub expires_at_unix_s: u64,
     pub grid: AnchorGrid,
     pub operator_signature_hex: String,
+    /// Optional NIST FIPS 204 ML-DSA-65 operator signature hex (3309 bytes) over `hybrid_pq_signing_digest()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator_pq_signature_hex: Option<String>,
 }
 
 impl SignedNetworkRegistry {
@@ -72,16 +82,84 @@ impl SignedNetworkRegistry {
             version: 1,
             network_id: network_id.into(),
             operator_name: operator_name.into(),
+            sig_alg: SignatureAlgorithm::Ed25519,
             root_public_key_hex,
+            root_pq_public_key_hex: None,
             issued_at_unix_s,
             expires_at_unix_s: issued_at_unix_s.saturating_add(ttl_seconds),
             grid,
             operator_signature_hex: String::new(),
+            operator_pq_signature_hex: None,
         };
         let digest = reg.signing_digest();
         let sig = root_key.sign(&digest);
         reg.operator_signature_hex = hex::encode(sig.to_bytes());
         reg
+    }
+
+    /// Canonical SHA-256 digest signed by ML-DSA-65 in hybrid `ed25519+ml-dsa-65` registries,
+    /// binding the V1 registry digest together with `sig_alg`, `root_pq_public_key_hex`, and every
+    /// anchor's optional `pq_public_key_hex` so PQ keys cannot be stripped or substituted.
+    pub fn hybrid_pq_signing_digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"POG-NETWORK-REGISTRY-PQ-V1\n");
+        h.update(self.signing_digest());
+        h.update(self.sig_alg.as_str().as_bytes());
+        h.update(b"\n");
+        h.update(
+            self.root_pq_public_key_hex
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+        h.update(b"\n");
+        let mut anchors = self.grid.anchors.clone();
+        anchors.sort_by(|a, b| a.anchor_id.cmp(&b.anchor_id));
+        for a in &anchors {
+            h.update(a.anchor_id.as_bytes());
+            h.update(b"|");
+            h.update(
+                a.pq_public_key_hex
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_bytes(),
+            );
+            h.update(b"\n");
+        }
+        h.finalize().into()
+    }
+
+    /// Sign a hybrid post-quantum (`ed25519+ml-dsa-65`) operator network registry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_new_hybrid(
+        network_id: impl Into<String>,
+        operator_name: impl Into<String>,
+        grid: AnchorGrid,
+        issued_at_unix_s: u64,
+        ttl_seconds: u64,
+        ed_root_key: &SigningKey,
+        pq_root_key: &MlDsa65Keypair,
+    ) -> Result<Self, ProtoError> {
+        let mut reg = Self {
+            version: 1,
+            network_id: network_id.into(),
+            operator_name: operator_name.into(),
+            sig_alg: SignatureAlgorithm::Ed25519MlDsa65,
+            root_public_key_hex: hex::encode(ed_root_key.verifying_key().to_bytes()),
+            root_pq_public_key_hex: Some(pq_root_key.public_key_hex()),
+            issued_at_unix_s,
+            expires_at_unix_s: issued_at_unix_s.saturating_add(ttl_seconds),
+            grid,
+            operator_signature_hex: String::new(),
+            operator_pq_signature_hex: None,
+        };
+        let digest = reg.signing_digest();
+        reg.operator_signature_hex = hex::encode(ed_root_key.sign(&digest).to_bytes());
+        let pq_digest = reg.hybrid_pq_signing_digest();
+        reg.operator_pq_signature_hex = Some(pq_root_key.sign_hex(&pq_digest)?);
+        Ok(reg)
     }
 
     /// Fail-closed check: reject any production registry containing `SoftwareDev` anchors.
@@ -190,10 +268,22 @@ impl SignedNetworkRegistry {
         Ok(())
     }
 
-    /// Verify the operator's Ed25519 root signature and optional pinned root public key & expiry.
+    /// Verify the operator's root signature (Ed25519, plus ML-DSA-65 whenever `sig_alg == ed25519+ml-dsa-65`),
+    /// optional pinned root public key, and expiry.
     pub fn verify(
         &self,
         expected_root_pk_hex: Option<&str>,
+        now_unix_s: u64,
+    ) -> Result<(), ProtoError> {
+        self.verify_with_pq(expected_root_pk_hex, None, false, now_unix_s)
+    }
+
+    /// Crypto-agile verification with optional pinned ML-DSA-65 root public key and `require_pq`.
+    pub fn verify_with_pq(
+        &self,
+        expected_root_pk_hex: Option<&str>,
+        expected_root_pq_pk_hex: Option<&str>,
+        require_pq: bool,
         now_unix_s: u64,
     ) -> Result<(), ProtoError> {
         if let Some(expected) = expected_root_pk_hex {
@@ -226,7 +316,46 @@ impl SignedNetworkRegistry {
         let sig = Signature::from_bytes(&sig_arr);
         let digest = self.signing_digest();
         vk.verify(&digest, &sig)
-            .map_err(|e| ProtoError::SignatureError(format!("operator signature invalid: {e}")))
+            .map_err(|e| ProtoError::SignatureError(format!("operator signature invalid: {e}")))?;
+
+        match self.sig_alg {
+            SignatureAlgorithm::Ed25519 => {
+                if require_pq || expected_root_pq_pk_hex.is_some() {
+                    return Err(ProtoError::SignatureError(format!(
+                        "Network {} uses classical ed25519 registry, but post-quantum ed25519+ml-dsa-65 is required",
+                        self.network_id
+                    )));
+                }
+                if self.operator_pq_signature_hex.is_some() {
+                    return Err(ProtoError::SignatureError(
+                        "unexpected operator_pq_signature_hex when sig_alg is ed25519".into(),
+                    ));
+                }
+                Ok(())
+            }
+            SignatureAlgorithm::Ed25519MlDsa65 => {
+                let pq_pk = self.root_pq_public_key_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "ed25519+ml-dsa-65 registry missing root_pq_public_key_hex".into(),
+                    )
+                })?;
+                if let Some(exp_pq) = expected_root_pq_pk_hex {
+                    if !pq_pk.eq_ignore_ascii_case(exp_pq) {
+                        return Err(ProtoError::SignatureError(format!(
+                            "Network {} root_pq_public_key_hex does not match pinned ML-DSA-65 root key",
+                            self.network_id
+                        )));
+                    }
+                }
+                let pq_sig = self.operator_pq_signature_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "ed25519+ml-dsa-65 registry missing operator_pq_signature_hex".into(),
+                    )
+                })?;
+                let pq_digest = self.hybrid_pq_signing_digest();
+                verify_ml_dsa_65_hex(pq_pk, &pq_digest, pq_sig, "registry.operator_pq_signature_hex")
+            }
+        }
     }
 }
 
@@ -235,13 +364,21 @@ impl SignedNetworkRegistry {
 pub struct AnchorEndorsement {
     pub network_id: String,
     pub anchor_id: String,
+    #[serde(default, skip_serializing_if = "SignatureAlgorithm::is_ed25519")]
+    pub sig_alg: SignatureAlgorithm,
     pub anchor_public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_pq_public_key_hex: Option<String>,
     pub lat: f64,
     pub lon: f64,
     pub issued_at_unix_s: u64,
     pub expires_at_unix_s: u64,
     pub root_public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_pq_public_key_hex: Option<String>,
     pub root_signature_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_pq_signature_hex: Option<String>,
 }
 
 impl AnchorEndorsement {
@@ -275,20 +412,93 @@ impl AnchorEndorsement {
         let mut cert = Self {
             network_id: network_id.into(),
             anchor_id: anchor_id.into(),
+            sig_alg: SignatureAlgorithm::Ed25519,
             anchor_public_key_hex: anchor_public_key_hex.into(),
+            anchor_pq_public_key_hex: None,
             lat,
             lon,
             issued_at_unix_s,
             expires_at_unix_s: issued_at_unix_s.saturating_add(ttl_seconds),
             root_public_key_hex: hex::encode(root_key.verifying_key().to_bytes()),
+            root_pq_public_key_hex: None,
             root_signature_hex: String::new(),
+            root_pq_signature_hex: None,
         };
         let sig = root_key.sign(&cert.signing_digest());
         cert.root_signature_hex = hex::encode(sig.to_bytes());
         cert
     }
 
+    pub fn hybrid_pq_signing_digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"POG-ANCHOR-ENDORSEMENT-PQ-V1\n");
+        h.update(self.signing_digest());
+        h.update(self.sig_alg.as_str().as_bytes());
+        h.update(b"\n");
+        h.update(
+            self.anchor_pq_public_key_hex
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+        h.update(b"\n");
+        h.update(
+            self.root_pq_public_key_hex
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+        h.update(b"\n");
+        h.finalize().into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_new_hybrid(
+        network_id: impl Into<String>,
+        anchor_id: impl Into<String>,
+        anchor_public_key_hex: impl Into<String>,
+        anchor_pq_public_key_hex: impl Into<String>,
+        lat: f64,
+        lon: f64,
+        issued_at_unix_s: u64,
+        ttl_seconds: u64,
+        ed_root_key: &SigningKey,
+        pq_root_key: &MlDsa65Keypair,
+    ) -> Result<Self, ProtoError> {
+        let mut cert = Self {
+            network_id: network_id.into(),
+            anchor_id: anchor_id.into(),
+            sig_alg: SignatureAlgorithm::Ed25519MlDsa65,
+            anchor_public_key_hex: anchor_public_key_hex.into(),
+            anchor_pq_public_key_hex: Some(anchor_pq_public_key_hex.into()),
+            lat,
+            lon,
+            issued_at_unix_s,
+            expires_at_unix_s: issued_at_unix_s.saturating_add(ttl_seconds),
+            root_public_key_hex: hex::encode(ed_root_key.verifying_key().to_bytes()),
+            root_pq_public_key_hex: Some(pq_root_key.public_key_hex()),
+            root_signature_hex: String::new(),
+            root_pq_signature_hex: None,
+        };
+        cert.root_signature_hex = hex::encode(ed_root_key.sign(&cert.signing_digest()).to_bytes());
+        let pq_digest = cert.hybrid_pq_signing_digest();
+        cert.root_pq_signature_hex = Some(pq_root_key.sign_hex(&pq_digest)?);
+        Ok(cert)
+    }
+
     pub fn verify(&self, expected_root_pk_hex: &str, now_unix_s: u64) -> Result<(), ProtoError> {
+        self.verify_with_pq(expected_root_pk_hex, None, false, now_unix_s)
+    }
+
+    pub fn verify_with_pq(
+        &self,
+        expected_root_pk_hex: &str,
+        expected_root_pq_pk_hex: Option<&str>,
+        require_pq: bool,
+        now_unix_s: u64,
+    ) -> Result<(), ProtoError> {
         if !self.root_public_key_hex.eq_ignore_ascii_case(expected_root_pk_hex) {
             return Err(ProtoError::SignatureError("endorsement root pk mismatch".into()));
         }
@@ -306,7 +516,44 @@ impl AnchorEndorsement {
         let vk = VerifyingKey::from_bytes(&pk_arr)
             .map_err(|e| ProtoError::SignatureError(e.to_string()))?;
         vk.verify(&self.signing_digest(), &Signature::from_bytes(&sig_arr))
-            .map_err(|e| ProtoError::SignatureError(format!("endorsement sig invalid: {e}")))
+            .map_err(|e| ProtoError::SignatureError(format!("endorsement sig invalid: {e}")))?;
+
+        match self.sig_alg {
+            SignatureAlgorithm::Ed25519 => {
+                if require_pq || expected_root_pq_pk_hex.is_some() {
+                    return Err(ProtoError::SignatureError(
+                        "endorsement is classical ed25519, but ed25519+ml-dsa-65 is required".into(),
+                    ));
+                }
+                if self.root_pq_signature_hex.is_some() {
+                    return Err(ProtoError::SignatureError(
+                        "unexpected root_pq_signature_hex when sig_alg is ed25519".into(),
+                    ));
+                }
+                Ok(())
+            }
+            SignatureAlgorithm::Ed25519MlDsa65 => {
+                let pq_pk = self.root_pq_public_key_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "hybrid endorsement missing root_pq_public_key_hex".into(),
+                    )
+                })?;
+                if let Some(exp_pq) = expected_root_pq_pk_hex {
+                    if !pq_pk.eq_ignore_ascii_case(exp_pq) {
+                        return Err(ProtoError::SignatureError(
+                            "endorsement root_pq_public_key_hex mismatch".into(),
+                        ));
+                    }
+                }
+                let pq_sig = self.root_pq_signature_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "hybrid endorsement missing root_pq_signature_hex".into(),
+                    )
+                })?;
+                let pq_digest = self.hybrid_pq_signing_digest();
+                verify_ml_dsa_65_hex(pq_pk, &pq_digest, pq_sig, "endorsement.root_pq_signature_hex")
+            }
+        }
     }
 }
 
@@ -317,6 +564,10 @@ pub struct AnchorLiveInfo {
     pub cloud_provider: String,
     pub tee_vendor: TeeVendor,
     pub public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_protocol_versions: Vec<u8>,
     pub bootstrap_nonce: String,
     pub tee_quote: Option<TeeAttestationQuote>,
     pub operator_endorsement: Option<AnchorEndorsement>,
@@ -901,6 +1152,7 @@ mod tests {
                 endpoint_udp: "35.207.136.128:7444".into(),
                 https_url: None,
                 public_key_hex: "aa".repeat(32),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -961,6 +1213,7 @@ mod tests {
             endpoint_udp: "1.2.3.4:7444".into(),
             https_url: None,
             public_key_hex: old_pk.clone(),
+            pq_public_key_hex: None,
             failure_domain: None,
             asn: None,
             diagnostic_only: false,
@@ -985,6 +1238,8 @@ mod tests {
             cloud_provider: "aws".into(),
             tee_vendor: TeeVendor::SoftwareDev,
             public_key_hex: new_pk,
+            pq_public_key_hex: None,
+            supported_protocol_versions: vec![],
             bootstrap_nonce: "boot-nonce".into(),
             tee_quote: Some(dev_quote),
             operator_endorsement: Some(old_cert),
@@ -1038,6 +1293,7 @@ mod tests {
                 endpoint_udp: "edge-us-hnl.pog.example:7444".into(),
                 https_url: None,
                 public_key_hex: "01".repeat(32),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -1061,6 +1317,7 @@ mod tests {
             endpoint_udp: "35.207.136.128:7444".into(),
             https_url: Some("https://fra-gcp.a.proofofgeography.com".into()),
             public_key_hex: node_pk_hex.clone(),
+            pq_public_key_hex: None,
             failure_domain: None,
             asn: None,
             diagnostic_only: false,
@@ -1115,5 +1372,100 @@ mod tests {
         dev_pol.allowed_measurements = vec!["ff".repeat(48)];
         let bad_meas_res = verify_anchor_fresh_attestation(&resp, &published, &root_pk_hex, &nonce_hex, &dev_pol, now);
         assert!(!bad_meas_res.proof_eligible);
+    }
+
+    #[test]
+    fn test_hybrid_pq_signed_registry_and_anchor_endorsement() {
+        use crate::pq::{MlDsa65Keypair, SignatureAlgorithm};
+        let root_sk = SigningKey::generate(&mut OsRng);
+        let root_pk = hex::encode(root_sk.verifying_key().to_bytes());
+        let root_pq = MlDsa65Keypair::generate().unwrap();
+        let root_pq_pk = root_pq.public_key_hex();
+        let anchor_pq = MlDsa65Keypair::generate().unwrap();
+        let anchor_pq_pk = anchor_pq.public_key_hex();
+        let now = 1_765_000_000u64;
+
+        let grid = AnchorGrid {
+            version: "2.0.0".into(),
+            grid_name: "pq-constellation".into(),
+            description: "pq test".into(),
+            anchors: vec![AnchorDescriptor {
+                anchor_id: "gcp-europe-west9-paris".into(),
+                cloud_provider: "gcp".into(),
+                region: "europe-west9".into(),
+                city: "Paris".into(),
+                country_code: Some("FR".into()),
+                tee_vendor: TeeVendor::IntelTdx,
+                instance_type: "c3-standard-4".into(),
+                location: LatLon::new(48.8566, 2.3522),
+                endpoint_tcp: "34.155.1.1:7443".into(),
+                endpoint_udp: "34.155.1.1:7444".into(),
+                https_url: None,
+                public_key_hex: "ab".repeat(32),
+                pq_public_key_hex: Some(anchor_pq_pk.clone()),
+                failure_domain: None,
+                asn: None,
+                diagnostic_only: false,
+                coordinate_basis: None,
+            }],
+        };
+
+        let signed = SignedNetworkRegistry::sign_new_hybrid(
+            "proofofgeography.com",
+            "jperla",
+            grid,
+            now,
+            86_400,
+            &root_sk,
+            &root_pq,
+        )
+        .unwrap();
+        assert_eq!(signed.sig_alg, SignatureAlgorithm::Ed25519MlDsa65);
+        assert!(signed
+            .verify_with_pq(Some(&root_pk), Some(&root_pq_pk), true, now + 10)
+            .is_ok());
+
+        // Wrong pinned PQ root key MUST fail!
+        let other_pq = MlDsa65Keypair::generate().unwrap();
+        assert!(signed
+            .verify_with_pq(
+                Some(&root_pk),
+                Some(&other_pq.public_key_hex()),
+                true,
+                now + 10
+            )
+            .is_err());
+
+        // Tampered ML-DSA-65 signature MUST fail even while Ed25519 signature stays valid!
+        let mut tampered_reg = signed.clone();
+        tampered_reg.operator_pq_signature_hex = Some("00".repeat(crate::pq::ML_DSA_65_SIG_LEN));
+        assert!(tampered_reg
+            .verify_with_pq(Some(&root_pk), Some(&root_pq_pk), true, now + 10)
+            .is_err());
+
+        // Hybrid AnchorEndorsement roundtrip + tamper rejection!
+        let cert = AnchorEndorsement::sign_new_hybrid(
+            "proofofgeography.com",
+            "gcp-europe-west9-paris",
+            "ab".repeat(32),
+            anchor_pq_pk.clone(),
+            48.8566,
+            2.3522,
+            now,
+            86_400,
+            &root_sk,
+            &root_pq,
+        )
+        .unwrap();
+        assert_eq!(cert.sig_alg, SignatureAlgorithm::Ed25519MlDsa65);
+        assert!(cert
+            .verify_with_pq(&root_pk, Some(&root_pq_pk), true, now + 10)
+            .is_ok());
+        // Classical-only verifier rejects hybrid endorsement when PQ sig is tampered!
+        let mut tampered_cert = cert.clone();
+        tampered_cert.root_pq_signature_hex = Some("00".repeat(crate::pq::ML_DSA_65_SIG_LEN));
+        assert!(tampered_cert
+            .verify_with_pq(&root_pk, Some(&root_pq_pk), false, now + 10)
+            .is_err());
     }
 }

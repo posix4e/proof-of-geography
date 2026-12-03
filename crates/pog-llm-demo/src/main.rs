@@ -685,8 +685,8 @@ async fn chat_completions_handler(
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Install rustls ring CryptoProvider once at process startup.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Install pure-Rust hybrid post-quantum (X25519MLKEM768 + ring) CryptoProvider once at startup.
+    pog_proto::install_pq_tls_provider();
 
     tracing_subscriber::fmt()
         .with_env_filter(

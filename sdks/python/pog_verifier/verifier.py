@@ -19,7 +19,7 @@ import struct
 import time
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from ._ed25519 import verify_ed25519
 
@@ -30,6 +30,10 @@ C_VACUUM_KM_PER_S = 299792.458
 C_FIBER_KM_PER_S = 204000.0
 HTTP_HEADER_POG_PROOF = "X-PoG-Proof"
 HTTP_HEADER_POG_LEASE = "X-PoG-Lease"
+SIG_ALG_ED25519 = "ed25519"
+SIG_ALG_ED25519_ML_DSA_65 = "ed25519+ml-dsa-65"
+KEM_ALG_X25519 = "x25519"
+KEM_ALG_X25519_ML_KEM_768 = "x25519+ml-kem-768"
 
 Vec3 = tuple[float, float, float]
 
@@ -55,6 +59,8 @@ class VerificationPolicy:
     min_distinct_countries: int = 0
     expected_client_nonce: str | None = None
     expected_epoch_challenge_hex: str | None = None
+    require_post_quantum: bool = False
+    verify_ml_dsa_65: Callable[[str, bytes, str], bool] | None = None
 
 
 @dataclass
@@ -98,6 +104,7 @@ class VerificationReport:
     tier2_calibrated: CoreResult
     proof_status: str = "verified"
     hardware_attested: bool = False
+    post_quantum_verified: bool = False
     unverified_receipts: list[UnverifiedReceipt] = field(default_factory=list)
     distinct_countries: int = 0
     effective_target_location: dict[str, float] = field(default_factory=dict)
@@ -379,6 +386,35 @@ def receipt_signing_digest(r: dict[str, Any]) -> bytes:
     return h.digest()
 
 
+def normalize_sig_alg(sig_alg: str | None) -> str | None:
+    val = (sig_alg or SIG_ALG_ED25519).strip()
+    if val in ("", SIG_ALG_ED25519):
+        return SIG_ALG_ED25519
+    if val == SIG_ALG_ED25519_ML_DSA_65:
+        return SIG_ALG_ED25519_ML_DSA_65
+    return None
+
+
+def normalize_kem_alg(kem_alg: str | None) -> tuple[bool, str | None]:
+    if kem_alg is None or str(kem_alg).strip() == "":
+        return True, None
+    val = str(kem_alg).strip()
+    if val in (KEM_ALG_X25519, KEM_ALG_X25519_ML_KEM_768):
+        return True, val
+    return False, None
+
+
+def receipt_hybrid_pq_signing_digest(r: dict[str, Any]) -> bytes:
+    """Exact canonical SHA-256 digest matching `pog_proto::AnchorReceipt::hybrid_pq_signing_digest()`."""
+    h = hashlib.sha256()
+    h.update(b"pog-anchor-receipt-pq-v1\n")
+    h.update(receipt_signing_digest(r))
+    h.update(str(r.get("sig_alg") or SIG_ALG_ED25519).encode("utf-8"))
+    h.update(b"\n")
+    h.update(str(r.get("kem_alg") or "").encode("utf-8"))
+    return h.digest()
+
+
 def compute_epoch_challenge_v2(hour_bucket: int, client_nonce: str | None = None) -> str:
     h = hashlib.sha256()
     h.update(b"pog-epoch-v2")
@@ -471,6 +507,7 @@ def verify_proof(
     cal_disks: list[tuple[Vec3, float, float]] = []
     cal_v = float(bundle.get("calibrated_velocity_km_per_s") or 152000.0)
     all_anchors_hw = True
+    all_receipts_pq_verified = True
 
     for r in bundle["receipts"]:
         aid = r["anchor_id"]
@@ -504,6 +541,18 @@ def verify_proof(
                 UnverifiedReceipt(aid, f"anchor {aid} (country {anchor_cc or 'unknown'}) not in verifier allowed_anchor_countries")
             )
             continue
+        sig_alg = normalize_sig_alg(r.get("sig_alg"))
+        if sig_alg is None:
+            msg = f"unsupported receipt sig_alg '{r.get('sig_alg')}' from {aid} (fail-closed)"
+            unverified_receipts.append(UnverifiedReceipt(aid, msg))
+            failures.append(msg)
+            continue
+        kem_ok, kem_alg = normalize_kem_alg(r.get("kem_alg"))
+        if not kem_ok:
+            msg = f"unsupported receipt kem_alg '{r.get('kem_alg')}' from {aid} (fail-closed)"
+            unverified_receipts.append(UnverifiedReceipt(aid, msg))
+            failures.append(msg)
+            continue
         digest = receipt_signing_digest(r)
         if not verify_ed25519(
             bytes.fromhex(a["public_key_hex"]),
@@ -514,6 +563,40 @@ def verify_proof(
             unverified_receipts.append(UnverifiedReceipt(aid, msg))
             failures.append(msg)
             continue
+        receipt_pq_ok = False
+        if sig_alg == SIG_ALG_ED25519:
+            if r.get("anchor_pq_signature_hex"):
+                msg = f"unexpected anchor_pq_signature_hex on ed25519 receipt from {aid}"
+                unverified_receipts.append(UnverifiedReceipt(aid, msg))
+                failures.append(msg)
+                continue
+        else:
+            anchor_pq_pk = a.get("pq_public_key_hex")
+            pq_sig = r.get("anchor_pq_signature_hex")
+            if not anchor_pq_pk:
+                msg = f"hybrid ed25519+ml-dsa-65 receipt from {aid} cannot be verified: anchor missing pq_public_key_hex"
+                unverified_receipts.append(UnverifiedReceipt(aid, msg))
+                failures.append(msg)
+                continue
+            if not pq_sig:
+                msg = f"hybrid ed25519+ml-dsa-65 receipt from {aid} missing anchor_pq_signature_hex"
+                unverified_receipts.append(UnverifiedReceipt(aid, msg))
+                failures.append(msg)
+                continue
+            if pol.verify_ml_dsa_65 is not None:
+                if not pol.verify_ml_dsa_65(str(anchor_pq_pk), receipt_hybrid_pq_signing_digest(r), str(pq_sig)):
+                    msg = f"invalid ML-DSA-65 signature on hybrid receipt from {aid}"
+                    unverified_receipts.append(UnverifiedReceipt(aid, msg))
+                    failures.append(msg)
+                    continue
+                receipt_pq_ok = kem_alg == KEM_ALG_X25519_ML_KEM_768
+            elif pol.require_post_quantum:
+                msg = f"hybrid ed25519+ml-dsa-65 receipt from {aid} requires verify_ml_dsa_65 hook under require_post_quantum"
+                unverified_receipts.append(UnverifiedReceipt(aid, msg))
+                failures.append(msg)
+                continue
+        if not receipt_pq_ok:
+            all_receipts_pq_verified = False
         if r["prover_pk_hex"] != q["public_key_hex"] or r["epoch_challenge_hex"] != bundle["epoch_challenge_hex"]:
             msg = f"receipt binding mismatch from {aid}"
             unverified_receipts.append(UnverifiedReceipt(aid, msg))
@@ -563,6 +646,11 @@ def verify_proof(
         failures.append(f"insufficient clouds: {len(seen_clouds)} < {pol.min_cloud_providers}")
     if pol.min_distinct_countries > 0 and len(seen_countries) < pol.min_distinct_countries:
         failures.append(f"insufficient distinct countries: {len(seen_countries)} < {pol.min_distinct_countries}")
+    post_quantum_verified = len(vac_disks) > 0 and all_receipts_pq_verified
+    if pol.require_post_quantum and not post_quantum_verified:
+        failures.append(
+            "post-quantum policy requires hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 receipts on every verified anchor"
+        )
 
     target = pol.expected_target_location if pol.expected_target_location is not None else bundle["target_location"]
     req_km = float(bundle["required_radius_km"])
@@ -612,6 +700,7 @@ def verify_proof(
         tier2_calibrated=t2,
         proof_status=proof_status,
         hardware_attested=bool(prover_is_hw and all_anchors_hw and len(vac_disks) > 0),
+        post_quantum_verified=post_quantum_verified,
         unverified_receipts=unverified_receipts,
         distinct_countries=len(seen_countries),
         effective_target_location=target,
@@ -667,6 +756,16 @@ def coarse_jurisdiction_lease_digest(lease: dict[str, Any]) -> bytes:
     return h.digest()
 
 
+def coarse_jurisdiction_lease_hybrid_pq_digest(lease: dict[str, Any]) -> bytes:
+    h = hashlib.sha256()
+    h.update(b"pog-coarse-jurisdiction-lease-pq-v1\n")
+    h.update(coarse_jurisdiction_lease_digest(lease))
+    h.update(str(lease.get("sig_alg") or SIG_ALG_ED25519).encode("utf-8"))
+    h.update(b"\n")
+    h.update(str(lease.get("issuer_pq_public_key_hex") or "").lower().encode("utf-8"))
+    return h.digest()
+
+
 def verify_coarse_jurisdiction_lease(
     lease_or_header: dict[str, Any] | str,
     pinned_issuer_public_key_hex: str,
@@ -679,6 +778,9 @@ def verify_coarse_jurisdiction_lease(
 ) -> tuple[bool, str | None]:
     lease = decode_lease_header(lease_or_header) if isinstance(lease_or_header, str) else lease_or_header
     now = int(time.time()) if now_unix_s is None else now_unix_s
+    sig_alg = normalize_sig_alg(lease.get("sig_alg"))
+    if sig_alg is None:
+        return False, f"unsupported lease sig_alg '{lease.get('sig_alg')}' (fail-closed)"
     if str(lease["issuer_public_key_hex"]).lower() != pinned_issuer_public_key_hex.lower():
         return False, "lease issuer_public_key_hex does not match pinned issuer key"
     ok = verify_ed25519(
@@ -688,6 +790,12 @@ def verify_coarse_jurisdiction_lease(
     )
     if not ok:
         return False, "lease signature invalid"
+    if sig_alg == SIG_ALG_ED25519 and lease.get("issuer_pq_signature_hex"):
+        return False, "unexpected issuer_pq_signature_hex on ed25519 lease"
+    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
+        not lease.get("issuer_pq_public_key_hex") or not lease.get("issuer_pq_signature_hex")
+    ):
+        return False, "hybrid ed25519+ml-dsa-65 lease missing PQ key or signature"
     if require_hardware_attested and not lease.get("hardware_attested"):
         return False, "lease is not backed by hardware-attested TEE proof"
     if expected_prover_pk_hex and str(lease["prover_pk_hex"]).lower() != expected_prover_pk_hex.lower():
@@ -732,6 +840,20 @@ def signed_registry_digest(reg: dict[str, Any]) -> bytes:
     return h.digest()
 
 
+def signed_registry_hybrid_pq_digest(reg: dict[str, Any]) -> bytes:
+    h = hashlib.sha256()
+    h.update(b"POG-NETWORK-REGISTRY-PQ-V1\n")
+    h.update(signed_registry_digest(reg))
+    h.update(str(reg.get("sig_alg") or SIG_ALG_ED25519).encode("utf-8"))
+    h.update(b"\n")
+    h.update(str(reg.get("root_pq_public_key_hex") or "").lower().encode("utf-8"))
+    h.update(b"\n")
+    anchors = sorted(reg["grid"]["anchors"], key=lambda a: a["anchor_id"])
+    for a in anchors:
+        h.update(f"{a['anchor_id']}|{str(a.get('pq_public_key_hex') or '').lower()}\n".encode("utf-8"))
+    return h.digest()
+
+
 def anchor_endorsement_digest(cert: dict[str, Any]) -> bytes:
     """Exact canonical SHA-256 digest matching `pog_proto::AnchorEndorsement::signing_digest()`."""
     msg = (
@@ -747,12 +869,28 @@ def anchor_endorsement_digest(cert: dict[str, Any]) -> bytes:
     return hashlib.sha256(msg.encode()).digest()
 
 
+def anchor_endorsement_hybrid_pq_digest(cert: dict[str, Any]) -> bytes:
+    h = hashlib.sha256()
+    h.update(b"POG-ANCHOR-ENDORSEMENT-PQ-V1\n")
+    h.update(anchor_endorsement_digest(cert))
+    h.update(str(cert.get("sig_alg") or SIG_ALG_ED25519).encode("utf-8"))
+    h.update(b"\n")
+    h.update(str(cert.get("anchor_pq_public_key_hex") or "").lower().encode("utf-8"))
+    h.update(b"\n")
+    h.update(str(cert.get("root_pq_public_key_hex") or "").lower().encode("utf-8"))
+    h.update(b"\n")
+    return h.digest()
+
+
 def verify_anchor_endorsement(
     cert: dict[str, Any],
     pinned_root_public_key_hex: str,
     now_unix_s: int | None = None,
 ) -> tuple[bool, str | None]:
     now = int(time.time()) if now_unix_s is None else now_unix_s
+    sig_alg = normalize_sig_alg(cert.get("sig_alg"))
+    if sig_alg is None:
+        return False, f"unsupported endorsement sig_alg '{cert.get('sig_alg')}' (fail-closed)"
     if cert["root_public_key_hex"].lower() != pinned_root_public_key_hex.lower():
         return False, f"endorsement root key mismatch for anchor {cert['anchor_id']}"
     if now > int(cert["expires_at_unix_s"]):
@@ -762,7 +900,15 @@ def verify_anchor_endorsement(
         anchor_endorsement_digest(cert),
         bytes.fromhex(cert["root_signature_hex"]),
     )
-    return (True, None) if ok else (False, f"invalid endorsement signature for anchor {cert['anchor_id']}")
+    if not ok:
+        return False, f"invalid endorsement signature for anchor {cert['anchor_id']}"
+    if sig_alg == SIG_ALG_ED25519 and cert.get("root_pq_signature_hex"):
+        return False, f"unexpected root_pq_signature_hex on ed25519 endorsement for {cert['anchor_id']}"
+    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
+        not cert.get("root_pq_public_key_hex") or not cert.get("root_pq_signature_hex")
+    ):
+        return False, f"hybrid endorsement for {cert['anchor_id']} missing PQ key or signature"
+    return True, None
 
 
 def verify_anchor_info_identity(
@@ -820,6 +966,9 @@ def verify_signed_registry(
     now_unix_s: int | None = None,
 ) -> tuple[bool, str | None]:
     now = int(time.time()) if now_unix_s is None else now_unix_s
+    sig_alg = normalize_sig_alg(reg.get("sig_alg"))
+    if sig_alg is None:
+        return False, f"unsupported registry sig_alg '{reg.get('sig_alg')}' on network {reg['network_id']}"
     if pinned_root_public_key_hex and reg["root_public_key_hex"].lower() != pinned_root_public_key_hex.lower():
         return False, f"root public key mismatch for network {reg['network_id']}"
     if now > int(reg["expires_at_unix_s"]):
@@ -831,6 +980,12 @@ def verify_signed_registry(
     )
     if not ok:
         return False, f"invalid operator Ed25519 signature on network {reg['network_id']}"
+    if sig_alg == SIG_ALG_ED25519 and reg.get("operator_pq_signature_hex"):
+        return False, f"unexpected operator_pq_signature_hex on ed25519 registry {reg['network_id']}"
+    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
+        not reg.get("root_pq_public_key_hex") or not reg.get("operator_pq_signature_hex")
+    ):
+        return False, f"hybrid registry {reg['network_id']} missing PQ key or signature"
     return True, None
 
 

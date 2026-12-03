@@ -165,6 +165,10 @@ pub struct VerificationPolicy {
     /// Optional exact `epoch_challenge_hex` required by the verifier (rejects replay across epochs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_epoch_challenge_hex: Option<String>,
+    /// When `true`, fail closed unless EVERY counted Anchor receipt uses hybrid post-quantum
+    /// `sig_alg == "ed25519+ml-dsa-65"` AND `kem_alg == "x25519+ml-kem-768"`.
+    #[serde(default)]
+    pub require_post_quantum: bool,
 }
 
 impl Default for VerificationPolicy {
@@ -186,6 +190,7 @@ impl Default for VerificationPolicy {
             min_distinct_countries: 0,
             expected_client_nonce: None,
             expected_epoch_challenge_hex: None,
+            require_post_quantum: false,
         }
     }
 }
@@ -227,6 +232,10 @@ pub struct ProofVerificationReport {
     /// True ONLY when BOTH the prover TEE quote verified cryptographically against a hardware vendor
     /// trust root AND every counted Anchor receipt came from a non-dev hardware TEE anchor.
     pub hardware_attested: bool,
+    /// True ONLY when every counted Anchor receipt verified with hybrid post-quantum cryptography
+    /// (`sig_alg == "ed25519+ml-dsa-65"` + `kem_alg == "x25519+ml-kem-768"`).
+    #[serde(default)]
+    pub post_quantum_verified: bool,
     pub failure_reasons: Vec<String>,
     pub verified_tee: VerifiedTeeIdentity,
     pub distinct_clouds: usize,
@@ -408,6 +417,7 @@ pub fn verify_proof_bundle(
     let mut cal_disks = Vec::new();
     let mut likelihood_obs = Vec::new();
     let mut all_anchors_hardware_tee = true;
+    let mut all_receipts_pq_hybrid = true;
 
     // Empirically fit defaults (strictly empirical overlay, never hard exclusion).
     let cal_v = bundle.calibrated_velocity_km_per_s.unwrap_or(152_000.0);
@@ -492,17 +502,40 @@ pub fn verify_proof_bundle(
                 }
             }
         }
-        if let Err(e) = r.verify(&anchor.public_key_hex) {
-            let msg = format!(
-                "Anchor {} signature/key mismatch against published registry key: {e}",
-                r.anchor_id
-            );
-            unverified_receipts.push(UnverifiedReceiptRecord {
-                anchor_id: r.anchor_id.clone(),
-                reason: msg.clone(),
-            });
-            failure_reasons.push(msg);
-            continue;
+        let is_pq_hybrid = match r.verify_hybrid(
+            &anchor.public_key_hex,
+            anchor.pq_public_key_hex.as_deref(),
+        ) {
+            Ok(pq_ok) => pq_ok,
+            Err(e) => {
+                let msg = format!(
+                    "Anchor {} signature/key mismatch against published registry key: {e}",
+                    r.anchor_id
+                );
+                unverified_receipts.push(UnverifiedReceiptRecord {
+                    anchor_id: r.anchor_id.clone(),
+                    reason: msg.clone(),
+                });
+                failure_reasons.push(msg);
+                continue;
+            }
+        };
+        if !is_pq_hybrid {
+            all_receipts_pq_hybrid = false;
+            if policy.require_post_quantum {
+                let msg = format!(
+                    "Anchor {} receipt is not hybrid post-quantum (sig_alg={}, kem_alg={:?}; require_post_quantum=true)",
+                    r.anchor_id,
+                    r.sig_alg.as_str(),
+                    r.kem_alg
+                );
+                unverified_receipts.push(UnverifiedReceiptRecord {
+                    anchor_id: r.anchor_id.clone(),
+                    reason: msg.clone(),
+                });
+                failure_reasons.push(msg);
+                continue;
+            }
         }
         if r.prover_pk_hex != verified_tee.public_key_hex {
             let msg = format!("Anchor {} prover_pk mismatch", r.anchor_id);
@@ -633,6 +666,7 @@ pub fn verify_proof_bundle(
     let verified_count = vacuum_disks.len();
     let hardware_attested =
         verified_tee.hardware_attested && all_anchors_hardware_tee && verified_count > 0;
+    let post_quantum_verified = all_receipts_pq_hybrid && verified_count > 0;
     let coord_note = "Hardware TEE identity proves workload & key custody, NOT physical coordinates; anchor locations rely on separate audited coordinate provenance and cross-cloud mesh consistency.".to_string();
 
     if verified_count < policy.min_anchors {
@@ -663,6 +697,7 @@ pub fn verify_proof_bundle(
             overall_valid: false,
             proof_status: ProofStatus::InsufficientVerifiedAnchors,
             hardware_attested: false,
+            post_quantum_verified: false,
             failure_reasons,
             verified_tee,
             distinct_clouds: 0,
@@ -822,6 +857,7 @@ pub fn verify_proof_bundle(
         overall_valid: failure_reasons.is_empty(),
         proof_status,
         hardware_attested,
+        post_quantum_verified,
         failure_reasons,
         verified_tee,
         distinct_clouds: seen_clouds.len(),
@@ -875,6 +911,7 @@ mod tests {
                 endpoint_udp: "1.2.3.4:7444".into(),
                 https_url: None,
                 public_key_hex: hex::encode(sk_pub.verifying_key().to_bytes()),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -899,7 +936,10 @@ mod tests {
             rtt_p50_us: 2_100,
             rtt_samples_us: vec![2_000],
             measured_at_unix_s: now,
+            sig_alg: Default::default(),
+            kem_alg: None,
             anchor_signature_hex: String::new(),
+            anchor_pq_signature_hex: None,
         };
         // Signed by WRONG key (simulates live restart key mismatch!)
         r.sign(&sk_wrong);
@@ -954,6 +994,7 @@ mod tests {
                     endpoint_udp: "1.1.1.1:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk1.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -972,6 +1013,7 @@ mod tests {
                     endpoint_udp: "2.2.2.2:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk2.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -1001,7 +1043,10 @@ mod tests {
                 rtt_p50_us: 6_000,
                 rtt_samples_us: vec![6_000],
                 measured_at_unix_s: now,
+                sig_alg: Default::default(),
+                kem_alg: None,
                 anchor_signature_hex: String::new(),
+                anchor_pq_signature_hex: None,
             };
             r.sign(sk);
             r
@@ -1066,6 +1111,7 @@ mod tests {
                 endpoint_udp: format!("10.0.0.{}:7444", idx + 1),
                 https_url: None,
                 public_key_hex: hex::encode(sk.verifying_key().to_bytes()),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -1121,7 +1167,10 @@ mod tests {
                         rtt_p50_us: rtt_us + 100,
                         rtt_samples_us: vec![rtt_us, rtt_us + 100],
                         measured_at_unix_s: now,
+                        sig_alg: Default::default(),
+                        kem_alg: None,
                         anchor_signature_hex: String::new(),
+                        anchor_pq_signature_hex: None,
                     };
                     r.sign(sk);
                     r
@@ -1269,6 +1318,7 @@ mod tests {
                 endpoint_udp: "127.0.0.1:7444".into(),
                 https_url: None,
                 public_key_hex: pk_hex,
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -1301,7 +1351,10 @@ mod tests {
                     rtt_p50_us: 1_700,
                     rtt_samples_us: vec![1_500, 1_700, 1_900],
                     measured_at_unix_s: now,
+                    sig_alg: Default::default(),
+                    kem_alg: None,
                     anchor_signature_hex: String::new(),
+                    anchor_pq_signature_hex: None,
                 };
                 r.sign(sk);
                 receipts.push(r);
@@ -1378,5 +1431,140 @@ mod tests {
             .failure_reasons
             .iter()
             .any(|r| r.contains("expected_epoch_challenge_hex")));
+    }
+
+    #[test]
+    fn test_require_post_quantum_bundle_verification_and_tamper_rejection() {
+        use crate::pq::{KemAlgorithm, MlDsa65Keypair, SignatureAlgorithm};
+        let now = 1_765_000_000u64;
+        let paris = LatLon::new(48.8566, 2.3522);
+        let specs = [
+            ("aws-eu-west-3", "aws", "FR", 48.8566, 2.3522),
+            ("gcp-europe-west9", "gcp", "FR", 48.8600, 2.3500),
+            ("azure-francecentral", "azure", "FR", 48.8500, 2.3600),
+        ];
+        let mut anchors = Vec::new();
+        let mut keys = Vec::new();
+        for (id, cloud, cc, lat, lon) in specs {
+            let sk = SigningKey::generate(&mut OsRng);
+            let pq_kp = MlDsa65Keypair::generate().unwrap();
+            anchors.push(AnchorDescriptor {
+                anchor_id: id.into(),
+                cloud_provider: cloud.into(),
+                region: id.into(),
+                city: "Paris".into(),
+                country_code: Some(cc.into()),
+                tee_vendor: TeeVendor::SoftwareDev,
+                instance_type: "dev".into(),
+                location: LatLon::new(lat, lon),
+                endpoint_tcp: "127.0.0.1:7443".into(),
+                endpoint_udp: "127.0.0.1:7444".into(),
+                https_url: None,
+                public_key_hex: hex::encode(sk.verifying_key().to_bytes()),
+                pq_public_key_hex: Some(pq_kp.public_key_hex()),
+                failure_domain: None,
+                asn: None,
+                diagnostic_only: false,
+                coordinate_basis: None,
+            });
+            keys.push((id.to_string(), cloud.to_string(), sk, pq_kp));
+        }
+        let grid = AnchorGrid {
+            version: "2.0.0".into(),
+            grid_name: "paris-pq-test".into(),
+            description: "pq test".into(),
+            anchors,
+        };
+        let kp = WorkloadKeypair::generate();
+        let epoch = [0x44u8; 32];
+        let mut quote = SoftwareDevProvider::new("ee".repeat(32))
+            .attest(&kp.public_key_bytes(), &epoch, None)
+            .unwrap();
+        quote.generated_at_unix_s = now;
+
+        let make_receipts = |hybrid: bool| -> Vec<AnchorReceipt> {
+            keys.iter()
+                .map(|(aid, cloud, sk, pq)| {
+                    let mut r = AnchorReceipt {
+                        anchor_id: aid.clone(),
+                        cloud_provider: cloud.clone(),
+                        prover_pk_hex: kp.public_key_hex(),
+                        workload_measurement_hex: quote.workload_measurement_hex.clone(),
+                        epoch_challenge_hex: hex::encode(epoch),
+                        prover_observed_ip: "203.0.113.42".into(),
+                        rtt_min_us: 1_200,
+                        rtt_p50_us: 1_300,
+                        rtt_samples_us: vec![1_200, 1_300],
+                        measured_at_unix_s: now,
+                        sig_alg: SignatureAlgorithm::Ed25519,
+                        kem_alg: Some(KemAlgorithm::X25519),
+                        anchor_signature_hex: String::new(),
+                        anchor_pq_signature_hex: None,
+                    };
+                    if hybrid {
+                        r.sign_hybrid(sk, pq, KemAlgorithm::X25519MlKem768).unwrap();
+                    } else {
+                        r.sign(sk);
+                    }
+                    r
+                })
+                .collect()
+        };
+
+        let pq_bundle = GeoProofBundle {
+            version: 1,
+            epoch_challenge_hex: hex::encode(epoch),
+            client_nonce_hex: None,
+            target_location: paris,
+            required_radius_km: 500.0,
+            prover_quote: quote.clone(),
+            receipts: make_receipts(true),
+            calibrated_velocity_km_per_s: None,
+            prev_chain_hash_hex: None,
+            chain_seq: 1,
+            created_at_unix_s: now,
+        };
+        let pq_pol = VerificationPolicy {
+            tee_policy: AttestationPolicy::allow_dev_software(),
+            min_anchors: 3,
+            min_cloud_providers: 3,
+            max_byzantine: 0,
+            require_post_quantum: true,
+            ..Default::default()
+        };
+        let rep_pq = verify_proof_bundle(&pq_bundle, &grid, &pq_pol, now + 2).unwrap();
+        assert!(rep_pq.overall_valid, "{:?}", rep_pq.failure_reasons);
+        assert!(rep_pq.post_quantum_verified);
+
+        // Classical-only bundle MUST FAIL when require_post_quantum = true!
+        let classical_bundle = GeoProofBundle {
+            receipts: make_receipts(false),
+            ..pq_bundle.clone()
+        };
+        let rep_cl = verify_proof_bundle(&classical_bundle, &grid, &pq_pol, now + 2).unwrap();
+        assert!(!rep_cl.overall_valid);
+        assert!(!rep_cl.post_quantum_verified);
+
+        // Tampering ML-DSA-65 signature on 1 receipt MUST reject that receipt even with valid Ed25519!
+        let mut tampered_bundle = pq_bundle.clone();
+        tampered_bundle.receipts[0].anchor_pq_signature_hex =
+            Some("00".repeat(crate::pq::ML_DSA_65_SIG_LEN));
+        let rep_tamp = verify_proof_bundle(&tampered_bundle, &grid, &pq_pol, now + 2).unwrap();
+        assert!(!rep_tamp.overall_valid);
+        assert_eq!(rep_tamp.verified_receipt_count, 2);
+        assert_eq!(rep_tamp.unverified_receipts.len(), 1);
+
+        // Classical v0.2.0 byte-for-byte record_hash_hex() compatibility: omitting sig_alg/kem_alg
+        // on classical receipts keeps serialized JSON identical to pre-PQ v0.2.0 servers!
+        let mut legacy_cl = classical_bundle.clone();
+        for r in &mut legacy_cl.receipts {
+            r.kem_alg = None;
+        }
+        let serialized_str = serde_json::to_string(&legacy_cl).unwrap();
+        assert!(!serialized_str.contains("sig_alg"));
+        assert!(!serialized_str.contains("kem_alg"));
+        assert!(!serialized_str.contains("anchor_pq_signature_hex"));
+        let roundtripped: GeoProofBundle = serde_json::from_str(&serialized_str).unwrap();
+        assert_eq!(roundtripped.record_hash_hex(), legacy_cl.record_hash_hex());
     }
 }

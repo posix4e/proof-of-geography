@@ -21,8 +21,12 @@ const (
 	HalfCircumferenceKm        = math.Pi * EarthRadiusKm
 	CVacuumKmPerS              = 299792.458
 	CFiberKmPerS               = 204000.0
-	HTTPHeaderPoGProof         = "X-PoG-Proof"
-	HTTPHeaderPoGLease         = "X-PoG-Lease"
+	HTTPHeaderPoGProof       = "X-PoG-Proof"
+	HTTPHeaderPoGLease       = "X-PoG-Lease"
+	SigAlgEd25519            = "ed25519"
+	SigAlgEd25519MlDsa65     = "ed25519+ml-dsa-65"
+	KemAlgX25519             = "x25519"
+	KemAlgX25519MlKem768     = "x25519+ml-kem-768"
 )
 
 type LatLon struct {
@@ -48,6 +52,7 @@ type AnchorDescriptor struct {
 	Location        LatLon           `json:"location"`
 	EndpointTCP     string           `json:"endpoint_tcp"`
 	PublicKeyHex    string           `json:"public_key_hex"`
+	PqPublicKeyHex  string           `json:"pq_public_key_hex,omitempty"`
 	CoordinateBasis *CoordinateBasis `json:"coordinate_basis,omitempty"`
 }
 
@@ -58,26 +63,33 @@ type AnchorGrid struct {
 }
 
 type SignedNetworkRegistry struct {
-	Version              uint8      `json:"version"`
-	NetworkID            string     `json:"network_id"`
-	OperatorName         string     `json:"operator_name"`
-	RootPublicKeyHex     string     `json:"root_public_key_hex"`
-	IssuedAtUnixS        uint64     `json:"issued_at_unix_s"`
-	ExpiresAtUnixS       uint64     `json:"expires_at_unix_s"`
-	Grid                 AnchorGrid `json:"grid"`
-	OperatorSignatureHex string     `json:"operator_signature_hex"`
+	Version                uint8      `json:"version"`
+	NetworkID              string     `json:"network_id"`
+	OperatorName           string     `json:"operator_name"`
+	SigAlg                 string     `json:"sig_alg,omitempty"`
+	RootPublicKeyHex       string     `json:"root_public_key_hex"`
+	RootPqPublicKeyHex     string     `json:"root_pq_public_key_hex,omitempty"`
+	IssuedAtUnixS          uint64     `json:"issued_at_unix_s"`
+	ExpiresAtUnixS         uint64     `json:"expires_at_unix_s"`
+	Grid                   AnchorGrid `json:"grid"`
+	OperatorSignatureHex   string     `json:"operator_signature_hex"`
+	OperatorPqSignatureHex string     `json:"operator_pq_signature_hex,omitempty"`
 }
 
 type AnchorEndorsement struct {
-	NetworkID          string  `json:"network_id"`
-	AnchorID           string  `json:"anchor_id"`
-	AnchorPublicKeyHex string  `json:"anchor_public_key_hex"`
-	Lat                float64 `json:"lat"`
-	Lon                float64 `json:"lon"`
-	IssuedAtUnixS      uint64  `json:"issued_at_unix_s"`
-	ExpiresAtUnixS     uint64  `json:"expires_at_unix_s"`
-	RootPublicKeyHex   string  `json:"root_public_key_hex"`
-	RootSignatureHex   string  `json:"root_signature_hex"`
+	NetworkID            string  `json:"network_id"`
+	AnchorID             string  `json:"anchor_id"`
+	SigAlg               string  `json:"sig_alg,omitempty"`
+	AnchorPublicKeyHex   string  `json:"anchor_public_key_hex"`
+	AnchorPqPublicKeyHex string  `json:"anchor_pq_public_key_hex,omitempty"`
+	Lat                  float64 `json:"lat"`
+	Lon                  float64 `json:"lon"`
+	IssuedAtUnixS        uint64  `json:"issued_at_unix_s"`
+	ExpiresAtUnixS       uint64  `json:"expires_at_unix_s"`
+	RootPublicKeyHex     string  `json:"root_public_key_hex"`
+	RootPqPublicKeyHex   string  `json:"root_pq_public_key_hex,omitempty"`
+	RootSignatureHex     string  `json:"root_signature_hex"`
+	RootPqSignatureHex   string  `json:"root_pq_signature_hex,omitempty"`
 }
 
 type TrustedNetwork struct {
@@ -141,7 +153,10 @@ type AnchorReceipt struct {
 	RttP50Us               uint64   `json:"rtt_p50_us"`
 	RttSamplesUs           []uint64 `json:"rtt_samples_us"`
 	MeasuredAtUnixS        uint64   `json:"measured_at_unix_s"`
+	SigAlg                 string   `json:"sig_alg,omitempty"`
+	KemAlg                 string   `json:"kem_alg,omitempty"`
 	AnchorSignatureHex     string   `json:"anchor_signature_hex"`
+	AnchorPqSignatureHex   string   `json:"anchor_pq_signature_hex,omitempty"`
 }
 
 type GeoProofBundle struct {
@@ -177,6 +192,8 @@ type VerificationPolicy struct {
 	MinDistinctCountries        int
 	ExpectedClientNonce         string
 	ExpectedEpochChallengeHex   string
+	RequirePostQuantum          bool
+	VerifyMlDsa65               func(publicKeyHex string, message []byte, signatureHex string) bool
 }
 
 type CoreResult struct {
@@ -192,6 +209,7 @@ type VerificationReport struct {
 	OverallValid              bool
 	ProofStatus               string
 	HardwareAttested          bool
+	PostQuantumVerified       bool
 	FailureReasons            []string
 	UnverifiedReceipts        []UnverifiedReceipt
 	DistinctClouds            int
@@ -214,7 +232,9 @@ type CoarseJurisdictionLease struct {
 	Version                   uint8    `json:"version"`
 	LeaseID                   string   `json:"lease_id"`
 	IssuerNetworkID           string   `json:"issuer_network_id"`
+	SigAlg                    string   `json:"sig_alg,omitempty"`
 	IssuerPublicKeyHex        string   `json:"issuer_public_key_hex"`
+	IssuerPqPublicKeyHex      string   `json:"issuer_pq_public_key_hex,omitempty"`
 	ProverPKHex               string   `json:"prover_pk_hex"`
 	GpuUUID                   *string  `json:"gpu_uuid,omitempty"`
 	WorkloadMeasurementHex    string   `json:"workload_measurement_hex"`
@@ -230,6 +250,7 @@ type CoarseJurisdictionLease struct {
 	ExpiresAtUnixS            uint64   `json:"expires_at_unix_s"`
 	MaxMonotonicLeaseSeconds  uint64   `json:"max_monotonic_lease_seconds"`
 	IssuerSignatureHex        string   `json:"issuer_signature_hex"`
+	IssuerPqSignatureHex      string   `json:"issuer_pq_signature_hex,omitempty"`
 }
 
 type LeaseVerificationOptions struct {
@@ -606,6 +627,45 @@ func ReceiptSigningDigest(r AnchorReceipt) [32]byte {
 	return out
 }
 
+func NormalizeSigAlg(sigAlg string) (string, bool) {
+	v := strings.TrimSpace(sigAlg)
+	if v == "" || v == SigAlgEd25519 {
+		return SigAlgEd25519, true
+	}
+	if v == SigAlgEd25519MlDsa65 {
+		return SigAlgEd25519MlDsa65, true
+	}
+	return "", false
+}
+
+func NormalizeKemAlg(kemAlg string) (string, bool) {
+	v := strings.TrimSpace(kemAlg)
+	if v == "" {
+		return "", true
+	}
+	if v == KemAlgX25519 || v == KemAlgX25519MlKem768 {
+		return v, true
+	}
+	return "", false
+}
+
+func ReceiptHybridPQSigningDigest(r AnchorReceipt) [32]byte {
+	base := ReceiptSigningDigest(r)
+	sigAlg := r.SigAlg
+	if sigAlg == "" {
+		sigAlg = SigAlgEd25519
+	}
+	h := sha256.New()
+	h.Write([]byte("pog-anchor-receipt-pq-v1\n"))
+	h.Write(base[:])
+	h.Write([]byte(sigAlg))
+	h.Write([]byte("\n"))
+	h.Write([]byte(r.KemAlg))
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 func ComputeEpochChallengeV2(hourBucket uint64, clientNonce string) string {
 	h := sha256.New()
 	h.Write([]byte("pog-epoch-v2"))
@@ -725,6 +785,7 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 		calV = *bundle.CalibratedVelocityKmPerS
 	}
 	allAnchorsHw := true
+	allReceiptsPqVerified := true
 
 	for _, r := range bundle.Receipts {
 		if seenAnchors[r.AnchorID] {
@@ -785,6 +846,20 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 				continue
 			}
 		}
+		sigAlg, sigAlgOk := NormalizeSigAlg(r.SigAlg)
+		if !sigAlgOk {
+			msg := fmt.Sprintf("unsupported receipt sig_alg %q from %s (fail-closed)", r.SigAlg, r.AnchorID)
+			unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+			failures = append(failures, msg)
+			continue
+		}
+		kemAlg, kemAlgOk := NormalizeKemAlg(r.KemAlg)
+		if !kemAlgOk {
+			msg := fmt.Sprintf("unsupported receipt kem_alg %q from %s (fail-closed)", r.KemAlg, r.AnchorID)
+			unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+			failures = append(failures, msg)
+			continue
+		}
 		aPub, err1 := hex.DecodeString(a.PublicKeyHex)
 		sig, err2 := hex.DecodeString(r.AnchorSignatureHex)
 		digest := ReceiptSigningDigest(r)
@@ -793,6 +868,46 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 			unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
 			failures = append(failures, msg)
 			continue
+		}
+		receiptPqOk := false
+		if sigAlg == SigAlgEd25519 {
+			if r.AnchorPqSignatureHex != "" {
+				msg := fmt.Sprintf("unexpected anchor_pq_signature_hex on ed25519 receipt from %s", r.AnchorID)
+				unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+				failures = append(failures, msg)
+				continue
+			}
+		} else {
+			if a.PqPublicKeyHex == "" {
+				msg := fmt.Sprintf("hybrid ed25519+ml-dsa-65 receipt from %s cannot be verified: anchor missing pq_public_key_hex", r.AnchorID)
+				unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+				failures = append(failures, msg)
+				continue
+			}
+			if r.AnchorPqSignatureHex == "" {
+				msg := fmt.Sprintf("hybrid ed25519+ml-dsa-65 receipt from %s missing anchor_pq_signature_hex", r.AnchorID)
+				unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+				failures = append(failures, msg)
+				continue
+			}
+			if policy.VerifyMlDsa65 != nil {
+				pqDigest := ReceiptHybridPQSigningDigest(r)
+				if !policy.VerifyMlDsa65(a.PqPublicKeyHex, pqDigest[:], r.AnchorPqSignatureHex) {
+					msg := fmt.Sprintf("invalid ML-DSA-65 signature on hybrid receipt from %s", r.AnchorID)
+					unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+					failures = append(failures, msg)
+					continue
+				}
+				receiptPqOk = kemAlg == KemAlgX25519MlKem768
+			} else if policy.RequirePostQuantum {
+				msg := fmt.Sprintf("hybrid ed25519+ml-dsa-65 receipt from %s requires VerifyMlDsa65 hook under RequirePostQuantum", r.AnchorID)
+				unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
+				failures = append(failures, msg)
+				continue
+			}
+		}
+		if !receiptPqOk {
+			allReceiptsPqVerified = false
 		}
 		if r.ProverPKHex != q.PublicKeyHex || r.EpochChallengeHex != bundle.EpochChallengeHex {
 			msg := fmt.Sprintf("receipt binding mismatch from %s", r.AnchorID)
@@ -846,6 +961,10 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 	if policy.MinDistinctCountries > 0 && len(seenCountries) < policy.MinDistinctCountries {
 		failures = append(failures, fmt.Sprintf("insufficient distinct countries: %d < %d", len(seenCountries), policy.MinDistinctCountries))
 	}
+	postQuantumVerified := len(vacDisks) > 0 && allReceiptsPqVerified
+	if policy.RequirePostQuantum && !postQuantumVerified {
+		failures = append(failures, "post-quantum policy requires hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 receipts on every verified anchor")
+	}
 
 	effTarget := bundle.TargetLocation
 	if policy.ExpectedTargetLocation != nil {
@@ -893,6 +1012,7 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 		OverallValid:              len(failures) == 0,
 		ProofStatus:               proofStatus,
 		HardwareAttested:          proverIsHw && allAnchorsHw && len(vacDisks) > 0,
+		PostQuantumVerified:       postQuantumVerified,
 		FailureReasons:            failures,
 		UnverifiedReceipts:        unverified,
 		DistinctClouds:            len(seenClouds),
@@ -978,7 +1098,28 @@ func CoarseJurisdictionLeaseDigest(l CoarseJurisdictionLease) [32]byte {
 	return out
 }
 
+func CoarseJurisdictionLeaseHybridPQDigest(l CoarseJurisdictionLease) [32]byte {
+	base := CoarseJurisdictionLeaseDigest(l)
+	sigAlg := l.SigAlg
+	if sigAlg == "" {
+		sigAlg = SigAlgEd25519
+	}
+	h := sha256.New()
+	h.Write([]byte("pog-coarse-jurisdiction-lease-pq-v1\n"))
+	h.Write(base[:])
+	h.Write([]byte(sigAlg))
+	h.Write([]byte("\n"))
+	h.Write([]byte(strings.ToLower(l.IssuerPqPublicKeyHex)))
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 func VerifyCoarseJurisdictionLease(lease CoarseJurisdictionLease, pinnedIssuerPKHex string, opts LeaseVerificationOptions) error {
+	sigAlg, sigAlgOk := NormalizeSigAlg(lease.SigAlg)
+	if !sigAlgOk {
+		return fmt.Errorf("unsupported lease sig_alg %q (fail-closed)", lease.SigAlg)
+	}
 	if !strings.EqualFold(lease.IssuerPublicKeyHex, pinnedIssuerPKHex) {
 		return fmt.Errorf("lease issuer_public_key_hex does not match pinned issuer key")
 	}
@@ -993,6 +1134,12 @@ func VerifyCoarseJurisdictionLease(lease CoarseJurisdictionLease, pinnedIssuerPK
 	digest := CoarseJurisdictionLeaseDigest(lease)
 	if !ed25519.Verify(ed25519.PublicKey(pk), digest[:], sig) {
 		return fmt.Errorf("lease signature invalid")
+	}
+	if sigAlg == SigAlgEd25519 && lease.IssuerPqSignatureHex != "" {
+		return fmt.Errorf("unexpected issuer_pq_signature_hex on ed25519 lease")
+	}
+	if sigAlg == SigAlgEd25519MlDsa65 && (lease.IssuerPqPublicKeyHex == "" || lease.IssuerPqSignatureHex == "") {
+		return fmt.Errorf("hybrid ed25519+ml-dsa-65 lease missing PQ key or signature")
 	}
 	if opts.RequireHardwareAttested && !lease.HardwareAttested {
 		return fmt.Errorf("lease is not backed by hardware-attested TEE proof")
@@ -1071,7 +1218,32 @@ func SignedRegistryDigest(reg SignedNetworkRegistry) [32]byte {
 	return out
 }
 
+func SignedRegistryHybridPQDigest(reg SignedNetworkRegistry) [32]byte {
+	base := SignedRegistryDigest(reg)
+	sigAlg := reg.SigAlg
+	if sigAlg == "" {
+		sigAlg = SigAlgEd25519
+	}
+	h := sha256.New()
+	h.Write([]byte("POG-NETWORK-REGISTRY-PQ-V1\n"))
+	h.Write(base[:])
+	h.Write([]byte(sigAlg + "\n"))
+	h.Write([]byte(strings.ToLower(reg.RootPqPublicKeyHex) + "\n"))
+	sorted := append([]AnchorDescriptor(nil), reg.Grid.Anchors...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].AnchorID < sorted[j].AnchorID })
+	for _, a := range sorted {
+		h.Write([]byte(fmt.Sprintf("%s|%s\n", a.AnchorID, strings.ToLower(a.PqPublicKeyHex))))
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 func VerifySignedRegistry(reg SignedNetworkRegistry, pinnedRootPKHex string, nowUnixS uint64) error {
+	sigAlg, sigAlgOk := NormalizeSigAlg(reg.SigAlg)
+	if !sigAlgOk {
+		return fmt.Errorf("unsupported registry sig_alg %q on network %s", reg.SigAlg, reg.NetworkID)
+	}
 	if pinnedRootPKHex != "" && !strings.EqualFold(reg.RootPublicKeyHex, pinnedRootPKHex) {
 		return fmt.Errorf("root public key mismatch for network %s", reg.NetworkID)
 	}
@@ -1089,6 +1261,12 @@ func VerifySignedRegistry(reg SignedNetworkRegistry, pinnedRootPKHex string, now
 	digest := SignedRegistryDigest(reg)
 	if !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
 		return fmt.Errorf("invalid operator Ed25519 signature on network %s", reg.NetworkID)
+	}
+	if sigAlg == SigAlgEd25519 && reg.OperatorPqSignatureHex != "" {
+		return fmt.Errorf("unexpected operator_pq_signature_hex on ed25519 registry %s", reg.NetworkID)
+	}
+	if sigAlg == SigAlgEd25519MlDsa65 && (reg.RootPqPublicKeyHex == "" || reg.OperatorPqSignatureHex == "") {
+		return fmt.Errorf("hybrid registry %s missing PQ key or signature", reg.NetworkID)
 	}
 	return nil
 }

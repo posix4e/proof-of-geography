@@ -7,6 +7,14 @@ export const C_VACUUM_KM_PER_S = 299792.458;
 export const C_FIBER_KM_PER_S = 204000.0;
 export const HTTP_HEADER_POG_PROOF = "X-PoG-Proof";
 export const HTTP_HEADER_POG_LEASE = "X-PoG-Lease";
+export const SIG_ALG_ED25519 = "ed25519";
+export const SIG_ALG_ED25519_ML_DSA_65 = "ed25519+ml-dsa-65";
+export const KEM_ALG_X25519 = "x25519";
+export const KEM_ALG_X25519_ML_KEM_768 = "x25519+ml-kem-768";
+
+export type SignatureAlgorithm = "ed25519" | "ed25519+ml-dsa-65";
+export type KemAlgorithm = "x25519" | "x25519+ml-kem-768";
+export type MlDsa65Verifier = (publicKeyHex: string, message: Buffer, signatureHex: string) => boolean;
 
 export interface LatLon {
   lat: number;
@@ -31,6 +39,7 @@ export interface AnchorDescriptor {
   location: LatLon;
   endpoint_tcp?: string;
   public_key_hex: string;
+  pq_public_key_hex?: string | null;
   coordinate_basis?: CoordinateBasis | null;
 }
 
@@ -44,23 +53,30 @@ export interface SignedNetworkRegistry {
   version: number;
   network_id: string;
   operator_name: string;
+  sig_alg?: string;
   root_public_key_hex: string;
+  root_pq_public_key_hex?: string | null;
   issued_at_unix_s: number;
   expires_at_unix_s: number;
   grid: AnchorGrid;
   operator_signature_hex: string;
+  operator_pq_signature_hex?: string | null;
 }
 
 export interface AnchorEndorsement {
   network_id: string;
   anchor_id: string;
+  sig_alg?: string;
   anchor_public_key_hex: string;
+  anchor_pq_public_key_hex?: string | null;
   lat: number;
   lon: number;
   issued_at_unix_s: number;
   expires_at_unix_s: number;
   root_public_key_hex: string;
+  root_pq_public_key_hex?: string | null;
   root_signature_hex: string;
+  root_pq_signature_hex?: string | null;
 }
 
 export interface TrustedNetwork {
@@ -117,7 +133,10 @@ export interface AnchorReceipt {
   rtt_p50_us: number;
   rtt_samples_us: number[];
   measured_at_unix_s: number;
+  sig_alg?: string;
+  kem_alg?: string | null;
   anchor_signature_hex: string;
+  anchor_pq_signature_hex?: string | null;
 }
 
 export interface GeoProofBundle {
@@ -154,6 +173,8 @@ export interface VerificationPolicy {
   minDistinctCountries?: number;
   expectedClientNonce?: string;
   expectedEpochChallengeHex?: string;
+  requirePostQuantum?: boolean;
+  verifyMlDsa65?: MlDsa65Verifier;
 }
 
 export interface CoreResult {
@@ -175,6 +196,7 @@ export interface VerificationReport {
     | "inconsistent_measurements"
     | "policy_rejected";
   hardwareAttested: boolean;
+  postQuantumVerified: boolean;
   failureReasons: string[];
   unverifiedReceipts: UnverifiedReceipt[];
   distinctClouds: number;
@@ -197,7 +219,9 @@ export interface CoarseJurisdictionLease {
   version: number;
   lease_id: string;
   issuer_network_id: string;
+  sig_alg?: string;
   issuer_public_key_hex: string;
+  issuer_pq_public_key_hex?: string | null;
   prover_pk_hex: string;
   gpu_uuid?: string | null;
   workload_measurement_hex: string;
@@ -213,6 +237,7 @@ export interface CoarseJurisdictionLease {
   expires_at_unix_s: number;
   max_monotonic_lease_seconds: number;
   issuer_signature_hex: string;
+  issuer_pq_signature_hex?: string | null;
 }
 
 export interface LeaseVerificationOptions {
@@ -526,6 +551,31 @@ export function receiptSigningDigest(r: AnchorReceipt): Buffer {
   return h.digest();
 }
 
+export function normalizeSigAlg(sigAlg?: string | null): SignatureAlgorithm | null {
+  const val = (sigAlg ?? SIG_ALG_ED25519).trim();
+  if (val === "" || val === SIG_ALG_ED25519) return SIG_ALG_ED25519;
+  if (val === SIG_ALG_ED25519_ML_DSA_65) return SIG_ALG_ED25519_ML_DSA_65;
+  return null;
+}
+
+export function normalizeKemAlg(kemAlg?: string | null): KemAlgorithm | null | undefined {
+  if (kemAlg === undefined || kemAlg === null || kemAlg.trim() === "") return undefined;
+  const val = kemAlg.trim();
+  if (val === KEM_ALG_X25519) return KEM_ALG_X25519;
+  if (val === KEM_ALG_X25519_ML_KEM_768) return KEM_ALG_X25519_ML_KEM_768;
+  return null;
+}
+
+export function receiptHybridPqSigningDigest(r: AnchorReceipt): Buffer {
+  const h = createHash("sha256");
+  h.update("pog-anchor-receipt-pq-v1\n");
+  h.update(receiptSigningDigest(r));
+  h.update(r.sig_alg ?? SIG_ALG_ED25519);
+  h.update("\n");
+  h.update(r.kem_alg ?? "");
+  return h.digest();
+}
+
 function verifyEd25519(pubkeyHex: string, message: Buffer, sigHex: string): boolean {
   const rawPub = Buffer.from(pubkeyHex, "hex");
   const sig = Buffer.from(sigHex, "hex");
@@ -643,6 +693,7 @@ export function verifyProof(
   const calDisks: Disk[] = [];
   const calV = bundle.calibrated_velocity_km_per_s ?? 152000.0;
   let allAnchorsHw = true;
+  let allReceiptsPqVerified = true;
 
   for (const r of bundle.receipts) {
     if (seenAnchors.has(r.anchor_id)) {
@@ -683,6 +734,20 @@ export function verifyProof(
       });
       continue;
     }
+    const sigAlg = normalizeSigAlg(r.sig_alg);
+    if (!sigAlg) {
+      const msg = `Unsupported receipt sig_alg '${r.sig_alg}' from ${r.anchor_id} (fail-closed)`;
+      unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+      failures.push(msg);
+      continue;
+    }
+    const kemAlg = normalizeKemAlg(r.kem_alg);
+    if (kemAlg === null) {
+      const msg = `Unsupported receipt kem_alg '${r.kem_alg}' from ${r.anchor_id} (fail-closed)`;
+      unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+      failures.push(msg);
+      continue;
+    }
     const digest = receiptSigningDigest(r);
     if (!verifyEd25519(a.public_key_hex, digest, r.anchor_signature_hex)) {
       const msg = `Invalid Ed25519 signature or published key mismatch from ${r.anchor_id}`;
@@ -690,6 +755,43 @@ export function verifyProof(
       failures.push(msg);
       continue;
     }
+    let receiptPqOk = false;
+    if (sigAlg === SIG_ALG_ED25519) {
+      if (r.anchor_pq_signature_hex) {
+        const msg = `Unexpected anchor_pq_signature_hex on ed25519 receipt from ${r.anchor_id}`;
+        unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+        failures.push(msg);
+        continue;
+      }
+    } else {
+      if (!a.pq_public_key_hex) {
+        const msg = `Hybrid ed25519+ml-dsa-65 receipt from ${r.anchor_id} cannot be verified: anchor missing pq_public_key_hex`;
+        unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+        failures.push(msg);
+        continue;
+      }
+      if (!r.anchor_pq_signature_hex) {
+        const msg = `Hybrid ed25519+ml-dsa-65 receipt from ${r.anchor_id} missing anchor_pq_signature_hex`;
+        unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+        failures.push(msg);
+        continue;
+      }
+      if (policy.verifyMlDsa65) {
+        if (!policy.verifyMlDsa65(a.pq_public_key_hex, receiptHybridPqSigningDigest(r), r.anchor_pq_signature_hex)) {
+          const msg = `Invalid ML-DSA-65 signature on hybrid receipt from ${r.anchor_id}`;
+          unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+          failures.push(msg);
+          continue;
+        }
+        receiptPqOk = kemAlg === KEM_ALG_X25519_ML_KEM_768;
+      } else if (policy.requirePostQuantum) {
+        const msg = `Hybrid ed25519+ml-dsa-65 receipt from ${r.anchor_id} requires verifyMlDsa65 hook under requirePostQuantum`;
+        unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
+        failures.push(msg);
+        continue;
+      }
+    }
+    if (!receiptPqOk) allReceiptsPqVerified = false;
     if (r.prover_pk_hex !== q.public_key_hex || r.epoch_challenge_hex !== bundle.epoch_challenge_hex) {
       const msg = `Receipt binding mismatch from ${r.anchor_id}`;
       unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
@@ -733,6 +835,12 @@ export function verifyProof(
   if (minDistinctCountries > 0 && seenCountries.size < minDistinctCountries) {
     failures.push(`Insufficient distinct countries: ${seenCountries.size} < ${minDistinctCountries}`);
   }
+  const postQuantumVerified = vacDisks.length > 0 && allReceiptsPqVerified;
+  if (policy.requirePostQuantum && !postQuantumVerified) {
+    failures.push(
+      "Post-quantum policy requires hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 receipts on every verified anchor"
+    );
+  }
 
   const effectiveTarget = policy.expectedTargetLocation ?? bundle.target_location;
   const effectiveRequiredRadiusKm =
@@ -774,6 +882,7 @@ export function verifyProof(
     overallValid: failures.length === 0,
     proofStatus,
     hardwareAttested: proverIsHw && allAnchorsHw && vacDisks.length > 0,
+    postQuantumVerified,
     failureReasons: failures,
     unverifiedReceipts,
     distinctClouds: seenClouds.size,
@@ -846,6 +955,16 @@ export function coarseJurisdictionLeaseDigest(lease: CoarseJurisdictionLease): B
   return h.digest();
 }
 
+export function coarseJurisdictionLeaseHybridPqDigest(lease: CoarseJurisdictionLease): Buffer {
+  const h = createHash("sha256");
+  h.update("pog-coarse-jurisdiction-lease-pq-v1\n");
+  h.update(coarseJurisdictionLeaseDigest(lease));
+  h.update(lease.sig_alg ?? SIG_ALG_ED25519);
+  h.update("\n");
+  h.update((lease.issuer_pq_public_key_hex ?? "").toLowerCase());
+  return h.digest();
+}
+
 export function verifyCoarseJurisdictionLease(
   leaseOrHeader: CoarseJurisdictionLease | string,
   pinnedIssuerPublicKeyHex: string,
@@ -853,11 +972,21 @@ export function verifyCoarseJurisdictionLease(
 ): { valid: boolean; error?: string } {
   const lease = typeof leaseOrHeader === "string" ? decodeLeaseHeader(leaseOrHeader) : leaseOrHeader;
   const nowUnixS = opts.nowUnixS ?? Math.floor(Date.now() / 1000);
+  const sigAlg = normalizeSigAlg(lease.sig_alg);
+  if (!sigAlg) {
+    return { valid: false, error: `unsupported lease sig_alg '${lease.sig_alg}' (fail-closed)` };
+  }
   if (lease.issuer_public_key_hex.toLowerCase() !== pinnedIssuerPublicKeyHex.toLowerCase()) {
     return { valid: false, error: "lease issuer_public_key_hex does not match pinned issuer key" };
   }
   if (!verifyEd25519(pinnedIssuerPublicKeyHex, coarseJurisdictionLeaseDigest(lease), lease.issuer_signature_hex)) {
     return { valid: false, error: "lease signature invalid" };
+  }
+  if (sigAlg === SIG_ALG_ED25519 && lease.issuer_pq_signature_hex) {
+    return { valid: false, error: "unexpected issuer_pq_signature_hex on ed25519 lease" };
+  }
+  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!lease.issuer_pq_public_key_hex || !lease.issuer_pq_signature_hex)) {
+    return { valid: false, error: "hybrid ed25519+ml-dsa-65 lease missing issuer_pq_public_key_hex or issuer_pq_signature_hex" };
   }
   if (opts.requireHardwareAttested && !lease.hardware_attested) {
     return { valid: false, error: "lease is not backed by hardware-attested TEE proof" };
@@ -915,6 +1044,23 @@ export function signedRegistryDigest(reg: SignedNetworkRegistry): Buffer {
   return h.digest();
 }
 
+export function signedRegistryHybridPqDigest(reg: SignedNetworkRegistry): Buffer {
+  const h = createHash("sha256");
+  h.update("POG-NETWORK-REGISTRY-PQ-V1\n");
+  h.update(signedRegistryDigest(reg));
+  h.update(reg.sig_alg ?? SIG_ALG_ED25519);
+  h.update("\n");
+  h.update((reg.root_pq_public_key_hex ?? "").toLowerCase());
+  h.update("\n");
+  const sorted = [...reg.grid.anchors].sort((a, b) =>
+    a.anchor_id < b.anchor_id ? -1 : a.anchor_id > b.anchor_id ? 1 : 0
+  );
+  for (const a of sorted) {
+    h.update(`${a.anchor_id}|${(a.pq_public_key_hex ?? "").toLowerCase()}\n`);
+  }
+  return h.digest();
+}
+
 export function anchorEndorsementDigest(cert: AnchorEndorsement): Buffer {
   const h = createHash("sha256");
   h.update(
@@ -923,11 +1069,28 @@ export function anchorEndorsementDigest(cert: AnchorEndorsement): Buffer {
   return h.digest();
 }
 
+export function anchorEndorsementHybridPqDigest(cert: AnchorEndorsement): Buffer {
+  const h = createHash("sha256");
+  h.update("POG-ANCHOR-ENDORSEMENT-PQ-V1\n");
+  h.update(anchorEndorsementDigest(cert));
+  h.update(cert.sig_alg ?? SIG_ALG_ED25519);
+  h.update("\n");
+  h.update((cert.anchor_pq_public_key_hex ?? "").toLowerCase());
+  h.update("\n");
+  h.update((cert.root_pq_public_key_hex ?? "").toLowerCase());
+  h.update("\n");
+  return h.digest();
+}
+
 export function verifyAnchorEndorsement(
   cert: AnchorEndorsement,
   pinnedRootPublicKeyHex: string,
   nowUnixS: number = Math.floor(Date.now() / 1000)
 ): { valid: boolean; error?: string } {
+  const sigAlg = normalizeSigAlg(cert.sig_alg);
+  if (!sigAlg) {
+    return { valid: false, error: `Unsupported endorsement sig_alg '${cert.sig_alg}' (fail-closed)` };
+  }
   if (cert.root_public_key_hex.toLowerCase() !== pinnedRootPublicKeyHex.toLowerCase()) {
     return { valid: false, error: `Endorsement root key mismatch for anchor ${cert.anchor_id}` };
   }
@@ -936,6 +1099,12 @@ export function verifyAnchorEndorsement(
   }
   if (!verifyEd25519(cert.root_public_key_hex, anchorEndorsementDigest(cert), cert.root_signature_hex)) {
     return { valid: false, error: `Invalid operator endorsement signature for anchor ${cert.anchor_id}` };
+  }
+  if (sigAlg === SIG_ALG_ED25519 && cert.root_pq_signature_hex) {
+    return { valid: false, error: `Unexpected root_pq_signature_hex on ed25519 endorsement for ${cert.anchor_id}` };
+  }
+  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!cert.root_pq_public_key_hex || !cert.root_pq_signature_hex)) {
+    return { valid: false, error: `Hybrid endorsement for ${cert.anchor_id} missing PQ key or signature` };
   }
   return { valid: true };
 }
@@ -994,6 +1163,10 @@ export function verifySignedRegistry(
   pinnedRootPublicKeyHex?: string,
   nowUnixS: number = Math.floor(Date.now() / 1000)
 ): { valid: boolean; error?: string } {
+  const sigAlg = normalizeSigAlg(reg.sig_alg);
+  if (!sigAlg) {
+    return { valid: false, error: `Unsupported registry sig_alg '${reg.sig_alg}' on network ${reg.network_id}` };
+  }
   if (pinnedRootPublicKeyHex && reg.root_public_key_hex.toLowerCase() !== pinnedRootPublicKeyHex.toLowerCase()) {
     return { valid: false, error: `Root public key mismatch for network ${reg.network_id}` };
   }
@@ -1003,6 +1176,12 @@ export function verifySignedRegistry(
   const digest = signedRegistryDigest(reg);
   if (!verifyEd25519(reg.root_public_key_hex, digest, reg.operator_signature_hex)) {
     return { valid: false, error: `Invalid operator Ed25519 signature on network ${reg.network_id}` };
+  }
+  if (sigAlg === SIG_ALG_ED25519 && reg.operator_pq_signature_hex) {
+    return { valid: false, error: `Unexpected operator_pq_signature_hex on ed25519 registry ${reg.network_id}` };
+  }
+  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!reg.root_pq_public_key_hex || !reg.operator_pq_signature_hex)) {
+    return { valid: false, error: `Hybrid registry ${reg.network_id} missing PQ public key or signature` };
   }
   return { valid: true };
 }

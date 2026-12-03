@@ -1156,6 +1156,7 @@ mod tests {
                 endpoint_udp: "34.1.13.45:7444".into(),
                 https_url: None,
                 public_key_hex: kp.public_key_hex(), // SAME KEY AS PROVER!
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -1174,7 +1175,10 @@ mod tests {
             rtt_p50_us: 120,
             rtt_samples_us: vec![100, 120],
             measured_at_unix_s: now,
+            sig_alg: Default::default(),
+            kem_alg: None,
             anchor_signature_hex: String::new(),
+            anchor_pq_signature_hex: None,
         };
         self_r.sign(&sk_dummy);
         let self_bundle = GeoProofBundle {

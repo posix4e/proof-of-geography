@@ -8,7 +8,7 @@ description = "Measured CPU-only Confidential Space Intel TDX Verified LLM Demo:
 [dependencies]
 pog-geo.workspace = true
 pog-tee.workspace = true
-pog-proto.workspace = true
+pog-proto = { workspace = true, features = ["pq-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

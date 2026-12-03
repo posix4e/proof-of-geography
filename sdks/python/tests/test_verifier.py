@@ -329,6 +329,143 @@ class TestPogVerifierPythonSDK(unittest.TestCase):
         self.assertFalse(tampered_nc.overall_valid)
         self.assertTrue(any("cryptographically commit" in r for r in tampered_nc.failure_reasons))
 
+    def test_post_quantum_crypto_agility_fail_closed_and_hybrid_hook(self) -> None:
+        fixture_path = pathlib.Path(__file__).resolve().parents[2] / "testdata" / "fixture.json"
+        fx = json.loads(fixture_path.read_text())
+        base_bundle = decode_proof_header(fx["honest_tokyo_header"])
+
+        rep_cl = verify_proof(
+            base_bundle,
+            fx["grid"],
+            VerificationPolicy(allow_software_dev=True, max_byzantine=1, min_anchors=5, min_cloud_providers=3),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertTrue(rep_cl.overall_valid)
+        self.assertFalse(rep_cl.post_quantum_verified)
+
+        rep_req_pq = verify_proof(
+            base_bundle,
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                require_post_quantum=True,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(rep_req_pq.overall_valid)
+        self.assertFalse(rep_req_pq.post_quantum_verified)
+
+        # Unknown sig_alg / kem_alg MUST fail closed
+        bad_sig = copy.deepcopy(base_bundle)
+        bad_sig["receipts"][0]["sig_alg"] = "falcon-999"
+        rep_bad_sig = verify_proof(
+            bad_sig,
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=0,
+                min_anchors=len(base_bundle["receipts"]),
+                min_cloud_providers=3,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(rep_bad_sig.overall_valid)
+        self.assertTrue(any("unsupported receipt sig_alg" in u.reason for u in rep_bad_sig.unverified_receipts))
+
+        bad_kem = copy.deepcopy(base_bundle)
+        bad_kem["receipts"][0]["kem_alg"] = "bike-l1"
+        rep_bad_kem = verify_proof(
+            bad_kem,
+            fx["grid"],
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=0,
+                min_anchors=len(base_bundle["receipts"]),
+                min_cloud_providers=3,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(rep_bad_kem.overall_valid)
+        self.assertTrue(any("unsupported receipt kem_alg" in u.reason for u in rep_bad_kem.unverified_receipts))
+
+        # Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with hook and fails without hook under require_post_quantum
+        pq_grid = copy.deepcopy(fx["grid"])
+        for a in pq_grid["anchors"]:
+            a["pq_public_key_hex"] = "ab" * 1952
+        pq_bundle = copy.deepcopy(base_bundle)
+        for r in pq_bundle["receipts"]:
+            r["sig_alg"] = "ed25519+ml-dsa-65"
+            r["kem_alg"] = "x25519+ml-kem-768"
+            r["anchor_pq_signature_hex"] = "cd" * 3309
+
+        rep_no_hook = verify_proof(
+            pq_bundle,
+            pq_grid,
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                require_post_quantum=True,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(rep_no_hook.overall_valid)
+
+        calls = 0
+
+        def ok_hook(pk: str, msg: bytes, sig: str) -> bool:
+            nonlocal calls
+            calls += 1
+            return len(pk) == 1952 * 2 and len(msg) == 32 and len(sig) == 3309 * 2
+
+        rep_ok = verify_proof(
+            pq_bundle,
+            pq_grid,
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                require_post_quantum=True,
+                verify_ml_dsa_65=ok_hook,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertTrue(rep_ok.overall_valid)
+        self.assertTrue(rep_ok.post_quantum_verified)
+        self.assertEqual(calls, len(pq_bundle["receipts"]))
+
+        rep_bad_hook = verify_proof(
+            pq_bundle,
+            pq_grid,
+            VerificationPolicy(
+                allow_software_dev=True,
+                max_byzantine=1,
+                min_anchors=5,
+                min_cloud_providers=3,
+                require_post_quantum=True,
+                verify_ml_dsa_65=lambda _pk, _m, _s: False,
+            ),
+            now_unix_s=fx["now_unix_s"],
+        )
+        self.assertFalse(rep_bad_hook.overall_valid)
+        self.assertFalse(rep_bad_hook.post_quantum_verified)
+
+        # Lease rejects unknown sig_alg fail-closed
+        bad_lease = copy.deepcopy(fx["honest_tokyo_lease"])
+        bad_lease["sig_alg"] = "sphincs-unknown"
+        ok_lease, _ = verify_coarse_jurisdiction_lease(
+            bad_lease,
+            fx["lease_issuer_pk_hex"],
+            require_hardware_attested=False,
+            now_unix_s=fx["now_unix_s"] + 10,
+        )
+        self.assertFalse(ok_lease)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 use crate::bundle::{GeoProofBundle, ProofVerificationReport};
+use crate::pq::{verify_ml_dsa_65_hex, MlDsa65Keypair, SignatureAlgorithm};
 use crate::wire::ProtoError;
 use base64::Engine;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -19,7 +20,11 @@ pub struct CoarseJurisdictionLease {
     pub version: u8,
     pub lease_id: String,
     pub issuer_network_id: String,
+    #[serde(default, skip_serializing_if = "SignatureAlgorithm::is_ed25519")]
+    pub sig_alg: SignatureAlgorithm,
     pub issuer_public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_pq_public_key_hex: Option<String>,
     pub prover_pk_hex: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_uuid: Option<String>,
@@ -43,6 +48,9 @@ pub struct CoarseJurisdictionLease {
     pub max_monotonic_lease_seconds: u64,
     /// Ed25519 signature by `issuer_public_key_hex` over `signing_digest()`.
     pub issuer_signature_hex: String,
+    /// Optional ML-DSA-65 signature over `hybrid_pq_signing_digest()` when `sig_alg == ed25519+ml-dsa-65`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer_pq_signature_hex: Option<String>,
 }
 
 impl CoarseJurisdictionLease {
@@ -84,6 +92,37 @@ impl CoarseJurisdictionLease {
         h.update(self.expires_at_unix_s.to_le_bytes());
         h.update(self.max_monotonic_lease_seconds.to_le_bytes());
         h.finalize().into()
+    }
+
+    pub fn hybrid_pq_signing_digest(&self) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"pog-coarse-jurisdiction-lease-pq-v1\n");
+        h.update(self.signing_digest());
+        h.update(self.sig_alg.as_str().as_bytes());
+        h.update(b"\n");
+        h.update(
+            self.issuer_pq_public_key_hex
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+        h.finalize().into()
+    }
+
+    pub fn sign_hybrid(
+        &mut self,
+        ed_key: &SigningKey,
+        pq_key: &MlDsa65Keypair,
+    ) -> Result<(), ProtoError> {
+        self.sig_alg = SignatureAlgorithm::Ed25519MlDsa65;
+        self.issuer_public_key_hex = hex::encode(ed_key.verifying_key().to_bytes());
+        self.issuer_pq_public_key_hex = Some(pq_key.public_key_hex());
+        let d = self.signing_digest();
+        self.issuer_signature_hex = hex::encode(ed_key.sign(&d).to_bytes());
+        let pd = self.hybrid_pq_signing_digest();
+        self.issuer_pq_signature_hex = Some(pq_key.sign_hex(&pd)?);
+        Ok(())
     }
 
     pub fn to_header_value(&self) -> Result<String, ProtoError> {
@@ -137,6 +176,26 @@ impl CoarseJurisdictionLease {
         let digest = self.signing_digest();
         vk.verify(&digest, &sig)
             .map_err(|e| ProtoError::SignatureError(format!("lease signature invalid: {e}")))?;
+
+        match self.sig_alg {
+            SignatureAlgorithm::Ed25519 => {
+                if self.issuer_pq_signature_hex.is_some() {
+                    return Err(ProtoError::SignatureError(
+                        "unexpected issuer_pq_signature_hex when sig_alg is ed25519".into(),
+                    ));
+                }
+            }
+            SignatureAlgorithm::Ed25519MlDsa65 => {
+                let pq_pk = self.issuer_pq_public_key_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError("hybrid lease missing issuer_pq_public_key_hex".into())
+                })?;
+                let pq_sig = self.issuer_pq_signature_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError("hybrid lease missing issuer_pq_signature_hex".into())
+                })?;
+                let pd = self.hybrid_pq_signing_digest();
+                verify_ml_dsa_65_hex(pq_pk, &pd, pq_sig, "lease.issuer_pq_signature_hex")?;
+            }
+        }
 
         if require_hardware_attested && !self.hardware_attested {
             return Err(ProtoError::SignatureError(
@@ -244,7 +303,9 @@ pub fn issue_coarse_jurisdiction_lease(
         version: 1,
         lease_id,
         issuer_network_id: issuer_network_id.into(),
+        sig_alg: SignatureAlgorithm::Ed25519,
         issuer_public_key_hex: issuer_pk_hex,
+        issuer_pq_public_key_hex: None,
         prover_pk_hex: report.verified_tee.public_key_hex.clone(),
         gpu_uuid,
         workload_measurement_hex: report.verified_tee.workload_measurement_hex.clone(),
@@ -260,8 +321,73 @@ pub fn issue_coarse_jurisdiction_lease(
         expires_at_unix_s: now_unix_s.saturating_add(ttl_seconds),
         max_monotonic_lease_seconds: ttl_seconds,
         issuer_signature_hex: String::new(),
+        issuer_pq_signature_hex: None,
     };
     let digest = lease.signing_digest();
     lease.issuer_signature_hex = hex::encode(issuer_key.sign(&digest).to_bytes());
     Ok(lease)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pq::MlDsa65Keypair;
+    use rand::rngs::OsRng;
+
+    #[test]
+    fn test_hybrid_pq_coarse_jurisdiction_lease_roundtrip_and_tamper_rejection() {
+        let issuer_sk = SigningKey::generate(&mut OsRng);
+        let issuer_pk = hex::encode(issuer_sk.verifying_key().to_bytes());
+        let issuer_pq = MlDsa65Keypair::generate().unwrap();
+        let issuer_pq_pk = issuer_pq.public_key_hex();
+        let now = 1_765_000_000u64;
+
+        let mut lease = CoarseJurisdictionLease {
+            version: 1,
+            lease_id: "lease-pq-01".into(),
+            issuer_network_id: "proofofgeography.com".into(),
+            sig_alg: SignatureAlgorithm::Ed25519,
+            issuer_public_key_hex: issuer_pk.clone(),
+            issuer_pq_public_key_hex: None,
+            prover_pk_hex: "aa".repeat(32),
+            gpu_uuid: None,
+            workload_measurement_hex: "bb".repeat(32),
+            allowed_jurisdictions: vec!["EU-CORE".into()],
+            excluded_restricted_regions: vec!["CN".into()],
+            bound_tier: "tier1a_vacuum".into(),
+            hardware_attested: true,
+            distinct_clouds: 3,
+            distinct_countries: 4,
+            verified_anchor_count: 6,
+            proof_bundle_hash_hex: "cc".repeat(32),
+            issued_at_unix_s: now,
+            expires_at_unix_s: now + 3600,
+            max_monotonic_lease_seconds: 3600,
+            issuer_signature_hex: String::new(),
+            issuer_pq_signature_hex: None,
+        };
+        lease.sign_hybrid(&issuer_sk, &issuer_pq).unwrap();
+        assert_eq!(lease.sig_alg, SignatureAlgorithm::Ed25519MlDsa65);
+        assert_eq!(
+            lease.issuer_pq_public_key_hex.as_deref(),
+            Some(issuer_pq_pk.as_str())
+        );
+        assert!(lease
+            .verify(
+                &issuer_pk,
+                Some(&"aa".repeat(32)),
+                Some("EU-CORE"),
+                Some("CN"),
+                true,
+                now + 60,
+                Some(60),
+            )
+            .is_ok());
+        // Tampering PQ signature MUST fail closed even when Ed25519 signature stays valid!
+        let mut bad_pq = lease.clone();
+        bad_pq.issuer_pq_signature_hex = Some("00".repeat(crate::pq::ML_DSA_65_SIG_LEN));
+        assert!(bad_pq
+            .verify(&issuer_pk, None, None, None, true, now + 60, Some(60))
+            .is_err());
+    }
 }

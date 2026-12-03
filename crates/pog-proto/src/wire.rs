@@ -1,3 +1,8 @@
+use crate::pq::{
+    derive_handshake_keys_v3_hybrid, ml_kem_768_encaps, verify_ml_dsa_65_hex, KemAlgorithm,
+    MlDsa65Keypair, MlKem768Keypair, SignatureAlgorithm, ML_DSA_65_PK_LEN, ML_KEM_768_CT_LEN,
+    ML_KEM_768_EK_LEN,
+};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use pog_tee::{
     verify_quote, AttestationPolicy, TeeAttestationQuote, TeeProvider, TeeVendor,
@@ -13,16 +18,20 @@ use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
 pub const PROTOCOL_MAGIC: [u8; 4] = *b"POG1";
 pub const PUNCH_MAGIC: [u8; 4] = *b"POGP";
 pub const PROTOCOL_VERSION: u8 = 1;
-/// Authenticated Phase 1 handshake protocol version (rejects legacy unsigned v1 handshakes).
+/// Authenticated classical Phase 1 handshake protocol version (rejects legacy unsigned v1).
 pub const PHASE1_PROTOCOL_VERSION: u8 = 2;
+/// Hybrid post-quantum Phase 1 handshake protocol version (`X25519+ML-KEM-768` + `Ed25519+ML-DSA-65`).
+pub const PHASE1_PROTOCOL_VERSION_V3: u8 = 3;
 pub const PHASE1_MIN_ROUNDS: u16 = 1;
 pub const PHASE1_MAX_ROUNDS: u16 = 16;
 pub const ROLE_PROVER: &str = "prover";
 pub const ROLE_ANCHOR: &str = "anchor";
 
 const DOMAIN_PROVER_INIT_V2: &[u8] = b"POG-PHASE1-PROVER-INIT-V2";
+const DOMAIN_PROVER_INIT_V3: &[u8] = b"POG-PHASE1-PROVER-INIT-V3";
 const DOMAIN_ANCHOR_QUOTE_NONCE_V2: &[u8] = b"POG-PHASE1-ANCHOR-QUOTE-NONCE-V2";
 const DOMAIN_ANCHOR_RESP_V2: &[u8] = b"POG-PHASE1-ANCHOR-RESP-V2";
+const DOMAIN_ANCHOR_RESP_V3: &[u8] = b"POG-PHASE1-ANCHOR-RESP-V3";
 const DOMAIN_SESSION_KEYS_V2: &[u8] = b"POG-PHASE1-SESSION-KEYS-V2";
 const DOMAIN_KEY_PHASE2_MAC_V2: &[u8] = b"POG-KEY-PHASE2-MAC-V2";
 const DOMAIN_ANCHOR_CONFIRM_V2: &[u8] = b"POG-PHASE1-ANCHOR-CONFIRM-V2";
@@ -262,13 +271,30 @@ pub struct Phase1InitRequest {
     pub rounds: u16,
     /// Ed25519 signature by `prover_quote.public_key_hex` over `prover_init_transcript_hash()`.
     pub prover_init_sig_hex: String,
+    /// Phase 1 v3 (`POG-PHASE1-V3`) hybrid KEM algorithm (`"x25519+ml-kem-768"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kem_alg: Option<KemAlgorithm>,
+    /// Phase 1 v3 (`POG-PHASE1-V3`) hybrid signature algorithm (`"ed25519+ml-dsa-65"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_alg: Option<SignatureAlgorithm>,
+    /// Phase 1 v3 ephemeral FIPS 203 ML-KEM-768 encapsulation key hex (1184 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prover_ml_kem_768_ek_hex: Option<String>,
+    /// Phase 1 v3 Prover FIPS 204 ML-DSA-65 public key hex (1952 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prover_pq_pk_hex: Option<String>,
+    /// Phase 1 v3 ML-DSA-65 signature hex (3309 bytes) over `prover_init_transcript_hash()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prover_init_pq_sig_hex: Option<String>,
 }
 
 impl Phase1InitRequest {
     /// Canonical fixed-width / length-prefixed SHA-256 transcript digest signed by the Prover's
-    /// attested Ed25519 key (`sk_P`).
+    /// attested Ed25519 key (`sk_P`) — and in v3 ALSO signed by `prover_pq_pk_hex` (ML-DSA-65).
     pub fn prover_init_transcript_hash(&self) -> Result<[u8; 32], ProtoError> {
-        if self.protocol_version != PHASE1_PROTOCOL_VERSION {
+        if self.protocol_version != PHASE1_PROTOCOL_VERSION
+            && self.protocol_version != PHASE1_PROTOCOL_VERSION_V3
+        {
             return Err(ProtoError::UnsupportedProtocolVersion {
                 expected: PHASE1_PROTOCOL_VERSION,
                 got: self.protocol_version,
@@ -294,7 +320,22 @@ impl Phase1InitRequest {
         let prover_nonce = decode_hex_fixed::<32>("prover_nonce_hex", &self.prover_nonce_hex)?;
         let prover_eph = decode_hex_fixed::<32>("prover_ephemeral_x25519_hex", &self.prover_ephemeral_x25519_hex)?;
 
-        let mut t = TranscriptHasher::new(DOMAIN_PROVER_INIT_V2);
+        let domain = if self.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+            DOMAIN_PROVER_INIT_V3
+        } else {
+            // Strict anti-confusion: v2 requests must NOT smuggle v3 PQ fields.
+            if self.prover_ml_kem_768_ek_hex.is_some()
+                || self.prover_pq_pk_hex.is_some()
+                || self.prover_init_pq_sig_hex.is_some()
+            {
+                return Err(ProtoError::HandshakeAuthFailed(
+                    "v2 Phase1InitRequest must not carry v3 PQ fields".into(),
+                ));
+            }
+            DOMAIN_PROVER_INIT_V2
+        };
+
+        let mut t = TranscriptHasher::new(domain);
         t.write_u8(self.protocol_version);
         t.write_lp(ROLE_PROVER.as_bytes());
         t.write_lp(ROLE_ANCHOR.as_bytes());
@@ -308,14 +349,42 @@ impl Phase1InitRequest {
         t.write_fixed(&prover_eph);
         t.write_u16(self.prover_udp_port);
         t.write_u16(self.rounds);
+
+        if self.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+            let kem = self.kem_alg.ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing kem_alg".into())
+            })?;
+            let sig_alg = self.sig_alg.ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing sig_alg".into())
+            })?;
+            if kem != KemAlgorithm::X25519MlKem768 || sig_alg != SignatureAlgorithm::Ed25519MlDsa65 {
+                return Err(ProtoError::HandshakeAuthFailed(format!(
+                    "v3 Phase1InitRequest requires x25519+ml-kem-768 and ed25519+ml-dsa-65 (got {}/{})",
+                    kem.as_str(),
+                    sig_alg.as_str()
+                )));
+            }
+            let ek_hex = self.prover_ml_kem_768_ek_hex.as_deref().ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing prover_ml_kem_768_ek_hex".into())
+            })?;
+            let pq_pk_hex = self.prover_pq_pk_hex.as_deref().ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing prover_pq_pk_hex".into())
+            })?;
+            let ek_bytes = decode_hex_fixed::<ML_KEM_768_EK_LEN>("prover_ml_kem_768_ek_hex", ek_hex)?;
+            let pq_pk_bytes = decode_hex_fixed::<ML_DSA_65_PK_LEN>("prover_pq_pk_hex", pq_pk_hex)?;
+            t.write_lp(kem.as_str().as_bytes());
+            t.write_lp(sig_alg.as_str().as_bytes());
+            t.write_fixed(&ek_bytes);
+            t.write_fixed(&pq_pk_bytes);
+        }
         Ok(t.finalize())
     }
 }
 
-/// Phase 1 v2 (Untimed TCP / Nitro Vsock): Anchor replies with its fresh TEE Quote, fresh
-/// per-session nonce, ephemeral X25519 key, session ID, return cookie, UDP port, negotiated
-/// rounds, an Ed25519 signature by `sk_A` over the full handshake transcript, and an explicit
-/// key-confirmation MAC proving derivation of the shared X25519 session secret.
+/// Phase 1 v2/v3 (Untimed TCP / Nitro Vsock): Anchor replies with its fresh TEE Quote, fresh
+/// per-session nonce, ephemeral X25519 key (+ ML-KEM-768 ciphertext in v3), session ID, return
+/// cookie, UDP port, negotiated rounds, Ed25519 (+ ML-DSA-65 in v3) signature over the full
+/// handshake transcript, and an explicit key-confirmation MAC proving derivation of the shared secret.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Phase1InitResponse {
     pub protocol_version: u8,
@@ -331,17 +400,34 @@ pub struct Phase1InitResponse {
     pub anchor_resp_sig_hex: String,
     /// Key-confirmation MAC (`anchor_confirm_mac`) bound to the shared secret & full transcript.
     pub anchor_confirm_mac_hex: String,
+    /// Phase 1 v3 (`POG-PHASE1-V3`) hybrid KEM algorithm (`"x25519+ml-kem-768"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kem_alg: Option<KemAlgorithm>,
+    /// Phase 1 v3 (`POG-PHASE1-V3`) hybrid signature algorithm (`"ed25519+ml-dsa-65"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_alg: Option<SignatureAlgorithm>,
+    /// Phase 1 v3 FIPS 203 ML-KEM-768 ciphertext hex (1088 bytes) encapsulated to Prover's EK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_ml_kem_768_ct_hex: Option<String>,
+    /// Phase 1 v3 Anchor FIPS 204 ML-DSA-65 public key hex (1952 bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_pq_pk_hex: Option<String>,
+    /// Phase 1 v3 ML-DSA-65 signature hex (3309 bytes) over `anchor_resp_transcript_hash()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_resp_pq_sig_hex: Option<String>,
 }
 
 impl Phase1InitResponse {
     /// Canonical fixed-width / length-prefixed SHA-256 transcript digest binding the entire
     /// `Phase1InitRequest` (`prover_init_hash`) together with all Anchor response parameters,
-    /// identities, roles, nonces, ephemeral DH keys, session ID, cookie, UDP port, and rounds.
+    /// identities, roles, nonces, ephemeral DH/KEM payloads, session ID, cookie, UDP port, and rounds.
     pub fn anchor_resp_transcript_hash(
         &self,
         prover_init_hash: &[u8; 32],
     ) -> Result<[u8; 32], ProtoError> {
-        if self.protocol_version != PHASE1_PROTOCOL_VERSION {
+        if self.protocol_version != PHASE1_PROTOCOL_VERSION
+            && self.protocol_version != PHASE1_PROTOCOL_VERSION_V3
+        {
             return Err(ProtoError::UnsupportedProtocolVersion {
                 expected: PHASE1_PROTOCOL_VERSION,
                 got: self.protocol_version,
@@ -367,7 +453,21 @@ impl Phase1InitResponse {
         let anchor_eph = decode_hex_fixed::<32>("anchor_ephemeral_x25519_hex", &self.anchor_ephemeral_x25519_hex)?;
         let cookie = decode_hex_fixed::<8>("return_cookie_hex", &self.return_cookie_hex)?;
 
-        let mut t = TranscriptHasher::new(DOMAIN_ANCHOR_RESP_V2);
+        let domain = if self.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+            DOMAIN_ANCHOR_RESP_V3
+        } else {
+            if self.anchor_ml_kem_768_ct_hex.is_some()
+                || self.anchor_pq_pk_hex.is_some()
+                || self.anchor_resp_pq_sig_hex.is_some()
+            {
+                return Err(ProtoError::HandshakeAuthFailed(
+                    "v2 Phase1InitResponse must not carry v3 PQ fields".into(),
+                ));
+            }
+            DOMAIN_ANCHOR_RESP_V2
+        };
+
+        let mut t = TranscriptHasher::new(domain);
         t.write_u8(self.protocol_version);
         t.write_lp(ROLE_ANCHOR.as_bytes());
         t.write_lp(ROLE_PROVER.as_bytes());
@@ -382,6 +482,34 @@ impl Phase1InitResponse {
         t.write_fixed(&cookie);
         t.write_u16(self.anchor_udp_port);
         t.write_u16(self.negotiated_rounds);
+
+        if self.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+            let kem = self.kem_alg.ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing kem_alg".into())
+            })?;
+            let sig_alg = self.sig_alg.ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing sig_alg".into())
+            })?;
+            if kem != KemAlgorithm::X25519MlKem768 || sig_alg != SignatureAlgorithm::Ed25519MlDsa65 {
+                return Err(ProtoError::HandshakeAuthFailed(format!(
+                    "v3 Phase1InitResponse requires x25519+ml-kem-768 and ed25519+ml-dsa-65 (got {}/{})",
+                    kem.as_str(),
+                    sig_alg.as_str()
+                )));
+            }
+            let ct_hex = self.anchor_ml_kem_768_ct_hex.as_deref().ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing anchor_ml_kem_768_ct_hex".into())
+            })?;
+            let pq_pk_hex = self.anchor_pq_pk_hex.as_deref().ok_or_else(|| {
+                ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing anchor_pq_pk_hex".into())
+            })?;
+            let ct_bytes = decode_hex_fixed::<ML_KEM_768_CT_LEN>("anchor_ml_kem_768_ct_hex", ct_hex)?;
+            let pq_pk_bytes = decode_hex_fixed::<ML_DSA_65_PK_LEN>("anchor_pq_pk_hex", pq_pk_hex)?;
+            t.write_lp(kem.as_str().as_bytes());
+            t.write_lp(sig_alg.as_str().as_bytes());
+            t.write_fixed(&ct_bytes);
+            t.write_fixed(&pq_pk_bytes);
+        }
         Ok(t.finalize())
     }
 }
@@ -442,21 +570,27 @@ pub fn derive_handshake_keys_v2(
     })
 }
 
-/// In-RAM Prover handshake state created by [`start_phase1_client`] and consumed by
-/// [`finish_phase1_client`] once the Anchor responds.
+/// In-RAM Prover handshake state created by [`start_phase1_client`] or [`start_phase1_client_v3`]
+/// and consumed by [`finish_phase1_client`] or [`finish_phase1_client_v3`] once the Anchor responds.
 pub struct Phase1ClientState {
+    pub protocol_version: u8,
     pub init_req: Phase1InitRequest,
     pub init_transcript_hash: [u8; 32],
     pub prover_nonce: [u8; 32],
     pub epoch_bytes: Vec<u8>,
     pub target_anchor_id: String,
     pub target_anchor_pk_hex: String,
+    pub target_anchor_pq_pk_hex: Option<String>,
     pub expected_anchor_vendor: TeeVendor,
     prover_eph_sk: EphemeralSecret,
+    prover_mlkem_kp: Option<MlKem768Keypair>,
 }
 
 /// Verified Prover handshake output ready to send `confirm` and execute Phase 2 UDP rounds.
 pub struct Phase1ClientCompleted {
+    pub protocol_version: u8,
+    pub kem_alg: KemAlgorithm,
+    pub sig_alg: SignatureAlgorithm,
     pub confirm: Phase1Confirm,
     pub session_id: u64,
     pub negotiated_rounds: u16,
@@ -510,38 +644,119 @@ pub fn start_phase1_client(
         prover_udp_port,
         rounds,
         prover_init_sig_hex: String::new(),
+        kem_alg: None,
+        sig_alg: None,
+        prover_ml_kem_768_ek_hex: None,
+        prover_pq_pk_hex: None,
+        prover_init_pq_sig_hex: None,
     };
     let init_hash = init_req.prover_init_transcript_hash()?;
     init_req.prover_init_sig_hex = hex::encode(prover_keypair.sign(&init_hash));
 
     Ok(Phase1ClientState {
+        protocol_version: PHASE1_PROTOCOL_VERSION,
         init_req,
         init_transcript_hash: init_hash,
         prover_nonce,
         epoch_bytes: epoch_bytes.to_vec(),
         target_anchor_id: target_anchor_id.to_string(),
         target_anchor_pk_hex: target_anchor_pk_hex.to_ascii_lowercase(),
+        target_anchor_pq_pk_hex: None,
         expected_anchor_vendor,
         prover_eph_sk,
+        prover_mlkem_kp: None,
     })
 }
 
-/// Complete Phase 1 v2 authentication on the Prover side after receiving `Phase1InitResponse`:
-/// 1. Enforces `protocol_version == 2`, exact `anchor_id`, and valid `negotiated_rounds`.
-/// 2. Verifies Anchor's fresh TEE quote against `compute_anchor_quote_nonce(epoch, prover_nonce)`
-///    and pins `anchor_quote.vendor` + `anchor_quote.public_key_hex` to the expected registry entry.
-/// 3. Verifies Anchor's Ed25519 transcript signature over `anchor_resp_transcript_hash`.
-/// 4. Computes checked X25519 ECDH (rejecting low-order / all-zero shared secrets).
-/// 5. Verifies `anchor_confirm_mac` in constant time and produces `Phase1Confirm`.
+/// Start a hybrid post-quantum Phase 1 v3 (`POG-PHASE1-V3`) handshake on the Prover side:
+/// - Ephemeral hybrid key agreement: `X25519 + ML-KEM-768` (FIPS 203).
+/// - Mutual hybrid authentication: `Ed25519 + ML-DSA-65` (FIPS 204).
+#[allow(clippy::too_many_arguments)]
+pub fn start_phase1_client_v3(
+    prover_keypair: &WorkloadKeypair,
+    prover_pq_keypair: &MlDsa65Keypair,
+    prover_quote: TeeAttestationQuote,
+    epoch_bytes: &[u8],
+    target_anchor_id: &str,
+    target_anchor_pk_hex: &str,
+    target_anchor_pq_pk_hex: Option<&str>,
+    expected_anchor_vendor: TeeVendor,
+    prover_udp_port: u16,
+    rounds: u16,
+) -> Result<Phase1ClientState, ProtoError> {
+    if epoch_bytes.len() < 16 || epoch_bytes.len() > 64 {
+        return Err(ProtoError::HandshakeAuthFailed(format!(
+            "epoch_bytes length {} outside [16, 64]",
+            epoch_bytes.len()
+        )));
+    }
+    let own_pk_hex = prover_keypair.public_key_hex();
+    if !prover_quote.public_key_hex.eq_ignore_ascii_case(&own_pk_hex) {
+        return Err(ProtoError::HandshakeAuthFailed(
+            "prover_quote.public_key_hex does not match prover_keypair".into(),
+        ));
+    }
+    let _ = decode_hex_fixed::<32>("target_anchor_pk_hex", target_anchor_pk_hex)?;
+    if let Some(pq_pin) = target_anchor_pq_pk_hex {
+        let _ = decode_hex_fixed::<ML_DSA_65_PK_LEN>("target_anchor_pq_pk_hex", pq_pin)?;
+    }
+
+    let mut prover_nonce = [0u8; 32];
+    OsRng.fill_bytes(&mut prover_nonce);
+    let prover_eph_sk = EphemeralSecret::random_from_rng(OsRng);
+    let prover_eph_pk = X25519PublicKey::from(&prover_eph_sk);
+    let prover_mlkem_kp = MlKem768Keypair::generate()?;
+
+    let mut init_req = Phase1InitRequest {
+        protocol_version: PHASE1_PROTOCOL_VERSION_V3,
+        target_anchor_id: target_anchor_id.to_string(),
+        target_anchor_pk_hex: target_anchor_pk_hex.to_ascii_lowercase(),
+        prover_nonce_hex: hex::encode(prover_nonce),
+        prover_quote,
+        epoch_challenge_hex: hex::encode(epoch_bytes),
+        prover_ephemeral_x25519_hex: hex::encode(prover_eph_pk.as_bytes()),
+        prover_udp_port,
+        rounds,
+        prover_init_sig_hex: String::new(),
+        kem_alg: Some(KemAlgorithm::X25519MlKem768),
+        sig_alg: Some(SignatureAlgorithm::Ed25519MlDsa65),
+        prover_ml_kem_768_ek_hex: Some(prover_mlkem_kp.encaps_key_hex()),
+        prover_pq_pk_hex: Some(prover_pq_keypair.public_key_hex()),
+        prover_init_pq_sig_hex: None,
+    };
+    let init_hash = init_req.prover_init_transcript_hash()?;
+    init_req.prover_init_sig_hex = hex::encode(prover_keypair.sign(&init_hash));
+    init_req.prover_init_pq_sig_hex = Some(prover_pq_keypair.sign_hex(&init_hash)?);
+
+    Ok(Phase1ClientState {
+        protocol_version: PHASE1_PROTOCOL_VERSION_V3,
+        init_req,
+        init_transcript_hash: init_hash,
+        prover_nonce,
+        epoch_bytes: epoch_bytes.to_vec(),
+        target_anchor_id: target_anchor_id.to_string(),
+        target_anchor_pk_hex: target_anchor_pk_hex.to_ascii_lowercase(),
+        target_anchor_pq_pk_hex: target_anchor_pq_pk_hex.map(|s| s.to_ascii_lowercase()),
+        expected_anchor_vendor,
+        prover_eph_sk,
+        prover_mlkem_kp: Some(prover_mlkem_kp),
+    })
+}
+
+/// Complete Phase 1 v2 OR Phase 1 v3 (`POG-PHASE1-V3`) authentication on the Prover side after
+/// receiving `Phase1InitResponse`. Enforces exact `init_resp.protocol_version == state.protocol_version`
+/// (zero cross-version downgrade!), verifies Anchor TEE quote + Ed25519 (+ ML-DSA-65 in v3),
+/// completes X25519 (+ ML-KEM-768 decapsulation in v3), verifies `anchor_confirm_mac`, and returns
+/// `Phase1Confirm`.
 pub fn finish_phase1_client(
     state: Phase1ClientState,
     init_resp: &Phase1InitResponse,
     anchor_tee_policy: &AttestationPolicy,
     now_unix_s: u64,
 ) -> Result<Phase1ClientCompleted, ProtoError> {
-    if init_resp.protocol_version != PHASE1_PROTOCOL_VERSION {
+    if init_resp.protocol_version != state.protocol_version {
         return Err(ProtoError::UnsupportedProtocolVersion {
-            expected: PHASE1_PROTOCOL_VERSION,
+            expected: state.protocol_version,
             got: init_resp.protocol_version,
         });
     }
@@ -598,8 +813,43 @@ pub fn finish_phase1_client(
 
     let anchor_eph_arr =
         decode_hex_fixed::<32>("anchor_ephemeral_x25519_hex", &init_resp.anchor_ephemeral_x25519_hex)?;
-    let shared = compute_checked_x25519_shared_secret(state.prover_eph_sk, &anchor_eph_arr)?;
-    let keys = derive_handshake_keys_v2(&shared, &hs_hash)?;
+    let shared_x25519 = compute_checked_x25519_shared_secret(state.prover_eph_sk, &anchor_eph_arr)?;
+
+    let (keys, kem_alg, sig_alg) = if state.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+        let anchor_pq_pk_hex = init_resp.anchor_pq_pk_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing anchor_pq_pk_hex".into())
+        })?;
+        if let Some(ref pinned_pq) = state.target_anchor_pq_pk_hex {
+            if !anchor_pq_pk_hex.eq_ignore_ascii_case(pinned_pq) {
+                return Err(ProtoError::HandshakeAuthFailed(
+                    "anchor ML-DSA-65 public key does not match pinned registry pq_public_key_hex".into(),
+                ));
+            }
+        }
+        let anchor_pq_sig_hex = init_resp.anchor_resp_pq_sig_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing anchor_resp_pq_sig_hex".into())
+        })?;
+        verify_ml_dsa_65_hex(
+            anchor_pq_pk_hex,
+            &hs_hash,
+            anchor_pq_sig_hex,
+            "anchor_resp_pq_sig_hex",
+        )?;
+
+        let mlkem_kp = state.prover_mlkem_kp.as_ref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 client state missing ML-KEM-768 keypair".into())
+        })?;
+        let ct_hex = init_resp.anchor_ml_kem_768_ct_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitResponse missing anchor_ml_kem_768_ct_hex".into())
+        })?;
+        let ct_bytes = decode_hex_fixed::<ML_KEM_768_CT_LEN>("anchor_ml_kem_768_ct_hex", ct_hex)?;
+        let ss_mlkem = mlkem_kp.decaps(&ct_bytes)?;
+        let keys = derive_handshake_keys_v3_hybrid(&shared_x25519, &ss_mlkem, &hs_hash)?;
+        (keys, KemAlgorithm::X25519MlKem768, SignatureAlgorithm::Ed25519MlDsa65)
+    } else {
+        let keys = derive_handshake_keys_v2(&shared_x25519, &hs_hash)?;
+        (keys, KemAlgorithm::X25519, SignatureAlgorithm::Ed25519)
+    };
 
     let resp_confirm_arr =
         decode_hex_fixed::<32>("anchor_confirm_mac_hex", &init_resp.anchor_confirm_mac_hex)?;
@@ -609,12 +859,15 @@ pub fn finish_phase1_client(
 
     let cookie = decode_hex_fixed::<8>("return_cookie_hex", &init_resp.return_cookie_hex)?;
     let confirm = Phase1Confirm {
-        protocol_version: PHASE1_PROTOCOL_VERSION,
+        protocol_version: state.protocol_version,
         session_id: init_resp.session_id,
         prover_confirm_mac_hex: hex::encode(keys.prover_confirm_mac),
     };
 
     Ok(Phase1ClientCompleted {
+        protocol_version: state.protocol_version,
+        kem_alg,
+        sig_alg,
         confirm,
         session_id: init_resp.session_id,
         negotiated_rounds: init_resp.negotiated_rounds,
@@ -625,9 +878,12 @@ pub fn finish_phase1_client(
     })
 }
 
-/// In-RAM Anchor handshake state created by [`accept_phase1_anchor`] and verified against the
-/// Prover's [`Phase1Confirm`] via [`verify_phase1_confirm`] before Phase 2 UDP timing starts.
+/// In-RAM Anchor handshake state created by [`accept_phase1_anchor`] or [`accept_phase1_anchor_v3`]
+/// and verified against the Prover's [`Phase1Confirm`] via [`verify_phase1_confirm`] before Phase 2.
 pub struct Phase1AnchorState {
+    pub protocol_version: u8,
+    pub kem_alg: KemAlgorithm,
+    pub sig_alg: SignatureAlgorithm,
     pub init_resp: Phase1InitResponse,
     pub session_id: u64,
     pub negotiated_rounds: u16,
@@ -638,16 +894,8 @@ pub struct Phase1AnchorState {
     pub keys: HandshakeSessionKeys,
 }
 
-/// Validate an incoming `Phase1InitRequest` on the Anchor side (shared by direct TCP and AWS
-/// Nitro Enclave vsock handlers!):
-/// 1. Enforces `protocol_version == 2` and bounded sizes/rounds (rejects legacy v1!).
-/// 2. Enforces `target_anchor_id == own_anchor_id` and `target_anchor_pk == own_anchor_pk`.
-/// 3. Verifies `prover_quote` under `prover_tee_policy` and `epoch_challenge`.
-/// 4. Verifies explicit Ed25519 PoP signature `prover_init_sig_hex` over `prover_init_transcript_hash`
-///    under `verified_prover.public_key_hex` (prevents pairing a stolen quote with attacker DH!).
-/// 5. Computes checked X25519 ECDH (rejecting low-order / all-zero shared secrets).
-/// 6. Attests fresh `anchor_quote` over `compute_anchor_quote_nonce(epoch, prover_nonce)`, signs
-///    the full v2 response transcript with `anchor_signing_key`, and emits `anchor_confirm_mac`.
+/// Validate an incoming Phase 1 v2 `Phase1InitRequest` on the Anchor side (rejects v1 and v3;
+/// use [`accept_phase1_anchor_with_pq`] when supporting both v2 and hybrid PQ v3).
 #[allow(clippy::too_many_arguments)]
 pub fn accept_phase1_anchor(
     init_req: &Phase1InitRequest,
@@ -661,10 +909,65 @@ pub fn accept_phase1_anchor(
     max_rounds: u16,
     now_unix_s: u64,
 ) -> Result<Phase1AnchorState, ProtoError> {
-    if init_req.protocol_version != PHASE1_PROTOCOL_VERSION {
+    accept_phase1_anchor_with_pq(
+        init_req,
+        own_anchor_id,
+        anchor_signing_key,
+        None,
+        false,
+        anchor_tee_provider,
+        prover_tee_policy,
+        cookie_secret,
+        peer_ip,
+        anchor_udp_port,
+        max_rounds,
+        now_unix_s,
+    )
+}
+
+/// Validate an incoming Phase 1 v2 OR hybrid post-quantum Phase 1 v3 (`POG-PHASE1-V3`)
+/// `Phase1InitRequest` on the Anchor side:
+/// - Rejects legacy unsigned v1 fail-closed.
+/// - When `require_pq == true`, rejects classical v2 and strictly requires `protocol_version == 3`.
+/// - For v3, verifies BOTH Ed25519 AND FIPS 204 ML-DSA-65 Prover init signatures, performs
+///   checked X25519 ECDH AND FIPS 203 ML-KEM-768 encapsulation, combines both shared secrets via
+///   `derive_handshake_keys_v3_hybrid`, and signs the response transcript with BOTH Ed25519 + ML-DSA-65!
+#[allow(clippy::too_many_arguments)]
+pub fn accept_phase1_anchor_with_pq(
+    init_req: &Phase1InitRequest,
+    own_anchor_id: &str,
+    anchor_signing_key: &SigningKey,
+    anchor_pq_keypair: Option<&MlDsa65Keypair>,
+    require_pq: bool,
+    anchor_tee_provider: &dyn TeeProvider,
+    prover_tee_policy: &AttestationPolicy,
+    cookie_secret: &[u8; 32],
+    peer_ip: &str,
+    anchor_udp_port: u16,
+    max_rounds: u16,
+    now_unix_s: u64,
+) -> Result<Phase1AnchorState, ProtoError> {
+    let ver = init_req.protocol_version;
+    if ver != PHASE1_PROTOCOL_VERSION && ver != PHASE1_PROTOCOL_VERSION_V3 {
+        return Err(ProtoError::UnsupportedProtocolVersion {
+            expected: if require_pq {
+                PHASE1_PROTOCOL_VERSION_V3
+            } else {
+                PHASE1_PROTOCOL_VERSION
+            },
+            got: ver,
+        });
+    }
+    if require_pq && ver != PHASE1_PROTOCOL_VERSION_V3 {
+        return Err(ProtoError::UnsupportedProtocolVersion {
+            expected: PHASE1_PROTOCOL_VERSION_V3,
+            got: ver,
+        });
+    }
+    if ver == PHASE1_PROTOCOL_VERSION_V3 && anchor_pq_keypair.is_none() {
         return Err(ProtoError::UnsupportedProtocolVersion {
             expected: PHASE1_PROTOCOL_VERSION,
-            got: init_req.protocol_version,
+            got: ver,
         });
     }
     if init_req.epoch_challenge_hex.len() > 128
@@ -704,7 +1007,7 @@ pub fn accept_phase1_anchor(
             |e| ProtoError::HandshakeAuthFailed(format!("prover TEE quote invalid: {e}")),
         )?;
 
-    // Explicit Proof-of-Possession & DH binding: verify sk_P signature over canonical init transcript!
+    // Explicit Proof-of-Possession & DH/KEM binding: verify sk_P (+ ML-DSA-65 in v3) signature!
     let prover_init_hash = init_req.prover_init_transcript_hash()?;
     let prover_pk_arr =
         decode_hex_fixed::<32>("verified_prover.public_key_hex", &verified_prover.public_key_hex)?;
@@ -715,6 +1018,21 @@ pub fn accept_phase1_anchor(
         "prover_init_sig_hex",
     )?;
 
+    if ver == PHASE1_PROTOCOL_VERSION_V3 {
+        let prover_pq_pk_hex = init_req.prover_pq_pk_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing prover_pq_pk_hex".into())
+        })?;
+        let prover_pq_sig_hex = init_req.prover_init_pq_sig_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing prover_init_pq_sig_hex".into())
+        })?;
+        verify_ml_dsa_65_hex(
+            prover_pq_pk_hex,
+            &prover_init_hash,
+            prover_pq_sig_hex,
+            "prover_init_pq_sig_hex",
+        )?;
+    }
+
     // Checked X25519 ECDH (rejects all low-order / all-zero public keys and shared secrets).
     let prover_eph_arr = decode_hex_fixed::<32>(
         "prover_ephemeral_x25519_hex",
@@ -722,7 +1040,7 @@ pub fn accept_phase1_anchor(
     )?;
     let anchor_eph_sk = EphemeralSecret::random_from_rng(OsRng);
     let anchor_eph_pk = X25519PublicKey::from(&anchor_eph_sk);
-    let shared = compute_checked_x25519_shared_secret(anchor_eph_sk, &prover_eph_arr)?;
+    let shared_x25519 = compute_checked_x25519_shared_secret(anchor_eph_sk, &prover_eph_arr)?;
 
     let session_id = OsRng.next_u64();
     let mut anchor_nonce = [0u8; 32];
@@ -735,26 +1053,68 @@ pub fn accept_phase1_anchor(
         .attest(&own_pk_bytes, &anchor_quote_nonce, None)
         .map_err(|e| ProtoError::HandshakeAuthFailed(format!("anchor TEE attest failed: {e}")))?;
 
-    let mut init_resp = Phase1InitResponse {
-        protocol_version: PHASE1_PROTOCOL_VERSION,
-        session_id,
-        anchor_id: own_anchor_id.to_string(),
-        anchor_nonce_hex: hex::encode(anchor_nonce),
-        anchor_quote,
-        anchor_ephemeral_x25519_hex: hex::encode(anchor_eph_pk.as_bytes()),
-        return_cookie_hex: hex::encode(cookie),
-        anchor_udp_port,
-        negotiated_rounds,
-        anchor_resp_sig_hex: String::new(),
-        anchor_confirm_mac_hex: String::new(),
+    let (init_resp, keys, kem_alg, sig_alg) = if ver == PHASE1_PROTOCOL_VERSION_V3 {
+        let anchor_pq = anchor_pq_keypair.expect("checked above");
+        let ek_hex = init_req.prover_ml_kem_768_ek_hex.as_deref().ok_or_else(|| {
+            ProtoError::HandshakeAuthFailed("v3 Phase1InitRequest missing prover_ml_kem_768_ek_hex".into())
+        })?;
+        let ek_bytes = decode_hex_fixed::<ML_KEM_768_EK_LEN>("prover_ml_kem_768_ek_hex", ek_hex)?;
+        let (ct_bytes, ss_mlkem) = ml_kem_768_encaps(&ek_bytes)?;
+
+        let mut resp = Phase1InitResponse {
+            protocol_version: PHASE1_PROTOCOL_VERSION_V3,
+            session_id,
+            anchor_id: own_anchor_id.to_string(),
+            anchor_nonce_hex: hex::encode(anchor_nonce),
+            anchor_quote,
+            anchor_ephemeral_x25519_hex: hex::encode(anchor_eph_pk.as_bytes()),
+            return_cookie_hex: hex::encode(cookie),
+            anchor_udp_port,
+            negotiated_rounds,
+            anchor_resp_sig_hex: String::new(),
+            anchor_confirm_mac_hex: String::new(),
+            kem_alg: Some(KemAlgorithm::X25519MlKem768),
+            sig_alg: Some(SignatureAlgorithm::Ed25519MlDsa65),
+            anchor_ml_kem_768_ct_hex: Some(hex::encode(ct_bytes)),
+            anchor_pq_pk_hex: Some(anchor_pq.public_key_hex()),
+            anchor_resp_pq_sig_hex: None,
+        };
+        let hs_hash = resp.anchor_resp_transcript_hash(&prover_init_hash)?;
+        let keys = derive_handshake_keys_v3_hybrid(&shared_x25519, &ss_mlkem, &hs_hash)?;
+        resp.anchor_resp_sig_hex = hex::encode(anchor_signing_key.sign(&hs_hash).to_bytes());
+        resp.anchor_resp_pq_sig_hex = Some(anchor_pq.sign_hex(&hs_hash)?);
+        resp.anchor_confirm_mac_hex = hex::encode(keys.anchor_confirm_mac);
+        (resp, keys, KemAlgorithm::X25519MlKem768, SignatureAlgorithm::Ed25519MlDsa65)
+    } else {
+        let mut resp = Phase1InitResponse {
+            protocol_version: PHASE1_PROTOCOL_VERSION,
+            session_id,
+            anchor_id: own_anchor_id.to_string(),
+            anchor_nonce_hex: hex::encode(anchor_nonce),
+            anchor_quote,
+            anchor_ephemeral_x25519_hex: hex::encode(anchor_eph_pk.as_bytes()),
+            return_cookie_hex: hex::encode(cookie),
+            anchor_udp_port,
+            negotiated_rounds,
+            anchor_resp_sig_hex: String::new(),
+            anchor_confirm_mac_hex: String::new(),
+            kem_alg: None,
+            sig_alg: None,
+            anchor_ml_kem_768_ct_hex: None,
+            anchor_pq_pk_hex: None,
+            anchor_resp_pq_sig_hex: None,
+        };
+        let hs_hash = resp.anchor_resp_transcript_hash(&prover_init_hash)?;
+        let keys = derive_handshake_keys_v2(&shared_x25519, &hs_hash)?;
+        resp.anchor_resp_sig_hex = hex::encode(anchor_signing_key.sign(&hs_hash).to_bytes());
+        resp.anchor_confirm_mac_hex = hex::encode(keys.anchor_confirm_mac);
+        (resp, keys, KemAlgorithm::X25519, SignatureAlgorithm::Ed25519)
     };
 
-    let hs_hash = init_resp.anchor_resp_transcript_hash(&prover_init_hash)?;
-    let keys = derive_handshake_keys_v2(&shared, &hs_hash)?;
-    init_resp.anchor_resp_sig_hex = hex::encode(anchor_signing_key.sign(&hs_hash).to_bytes());
-    init_resp.anchor_confirm_mac_hex = hex::encode(keys.anchor_confirm_mac);
-
     Ok(Phase1AnchorState {
+        protocol_version: ver,
+        kem_alg,
+        sig_alg,
         init_resp,
         session_id,
         negotiated_rounds,
@@ -772,7 +1132,7 @@ pub fn accept_phase1_anchor(
 }
 
 /// Build the fail-closed `AttestationPolicy` a Prover client uses to verify an Anchor's fresh
-/// Phase 1 v2 `anchor_quote`:
+/// Phase 1 v2/v3 `anchor_quote`:
 /// - Hardware TEE Anchors (`AwsNitro`, `AmdSevSnp`, `IntelTdx`) ALWAYS enforce
 ///   `AttestationPolicy::production()` (full vendor trust root + pinned GCP CS JWKS), even when
 ///   a local developer Prover passed `--allow-dev-tee`!
@@ -791,14 +1151,14 @@ pub fn anchor_handshake_attestation_policy(
 }
 
 /// Verify the Prover's explicit key-confirmation message (`Phase1Confirm`) strictly BEFORE
-/// starting Phase 2 timed UDP challenges.
+/// starting Phase 2 timed UDP challenges. Enforces exact protocol version match (v2 or v3).
 pub fn verify_phase1_confirm(
     state: &Phase1AnchorState,
     confirm: &Phase1Confirm,
 ) -> Result<(), ProtoError> {
-    if confirm.protocol_version != PHASE1_PROTOCOL_VERSION {
+    if confirm.protocol_version != state.protocol_version {
         return Err(ProtoError::UnsupportedProtocolVersion {
-            expected: PHASE1_PROTOCOL_VERSION,
+            expected: state.protocol_version,
             got: confirm.protocol_version,
         });
     }
@@ -973,12 +1333,22 @@ pub struct AnchorReceipt {
     pub rtt_p50_us: u64,
     pub rtt_samples_us: Vec<u64>,
     pub measured_at_unix_s: u64,
+    /// Crypto-agile signature algorithm (`"ed25519"` default, omitted when classical for `v0.2.0`
+    /// `record_hash_hex()` byte compatibility; `"ed25519+ml-dsa-65"` for hybrid PQ).
+    #[serde(default, skip_serializing_if = "SignatureAlgorithm::is_ed25519")]
+    pub sig_alg: SignatureAlgorithm,
+    /// Optional KEM algorithm negotiated during Phase 1 (`"x25519"` or `"x25519+ml-kem-768"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kem_alg: Option<KemAlgorithm>,
     /// Hex-encoded Ed25519 signature by the Anchor TEE's attested signing key.
     pub anchor_signature_hex: String,
+    /// Optional hex-encoded FIPS 204 ML-DSA-65 signature (3309 bytes) over `hybrid_pq_signing_digest()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_pq_signature_hex: Option<String>,
 }
 
 impl AnchorReceipt {
-    /// Deterministic canonical SHA-256 signing digest of all receipt fields (excluding `anchor_signature_hex`).
+    /// Deterministic canonical SHA-256 signing digest of all receipt fields (excluding signatures).
     /// Uses SHA-256 so every client SDK (TypeScript/Browser, Python, Go, Rust) verifies receipts
     /// using standard built-in cryptography with zero third-party hash dependencies!
     pub fn signing_digest(&self) -> [u8; 32] {
@@ -1007,13 +1377,57 @@ impl AnchorReceipt {
         h.finalize().into()
     }
 
+    /// Canonical SHA-256 digest signed by FIPS 204 ML-DSA-65 on hybrid `ed25519+ml-dsa-65` receipts,
+    /// binding `signing_digest()` together with `sig_alg` and `kem_alg` to prevent algorithm stripping.
+    pub fn hybrid_pq_signing_digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"pog-anchor-receipt-pq-v1\n");
+        h.update(self.signing_digest());
+        h.update(self.sig_alg.as_str().as_bytes());
+        h.update(b"\n");
+        h.update(self.kem_alg.map(|k| k.as_str()).unwrap_or("").as_bytes());
+        h.finalize().into()
+    }
+
     pub fn sign(&mut self, anchor_key: &SigningKey) {
+        self.sig_alg = SignatureAlgorithm::Ed25519;
+        self.anchor_pq_signature_hex = None;
         let digest = self.signing_digest();
         let sig = anchor_key.sign(&digest);
         self.anchor_signature_hex = hex::encode(sig.to_bytes());
     }
 
+    /// Sign this receipt with BOTH Ed25519 AND FIPS 204 ML-DSA-65 (`ed25519+ml-dsa-65`), recording
+    /// the negotiated Phase 1 KEM algorithm (`x25519+ml-kem-768` for Phase 1 v3).
+    pub fn sign_hybrid(
+        &mut self,
+        anchor_ed_key: &SigningKey,
+        anchor_pq_key: &MlDsa65Keypair,
+        kem_alg: KemAlgorithm,
+    ) -> Result<(), ProtoError> {
+        self.sig_alg = SignatureAlgorithm::Ed25519MlDsa65;
+        self.kem_alg = Some(kem_alg);
+        let digest = self.signing_digest();
+        self.anchor_signature_hex = hex::encode(anchor_ed_key.sign(&digest).to_bytes());
+        let pq_digest = self.hybrid_pq_signing_digest();
+        self.anchor_pq_signature_hex = Some(anchor_pq_key.sign_hex(&pq_digest)?);
+        Ok(())
+    }
+
     pub fn verify(&self, anchor_pubkey_hex: &str) -> Result<(), ProtoError> {
+        let _ = self.verify_hybrid(anchor_pubkey_hex, None)?;
+        Ok(())
+    }
+
+    /// Verify Ed25519 AND (when `sig_alg == ed25519+ml-dsa-65`) FIPS 204 ML-DSA-65 signatures.
+    /// Returns `Ok(true)` iff hybrid PQ (`ed25519+ml-dsa-65` + `x25519+ml-kem-768`) verified cleanly,
+    /// `Ok(false)` for classical Ed25519-only receipts, and `Err` on any mismatch or missing PQ key/sig.
+    pub fn verify_hybrid(
+        &self,
+        anchor_pubkey_hex: &str,
+        anchor_pq_pubkey_hex: Option<&str>,
+    ) -> Result<bool, ProtoError> {
         let pk_raw = hex::decode(anchor_pubkey_hex)
             .map_err(|e| ProtoError::SignatureError(format!("bad anchor pk hex: {e}")))?;
         let pk_arr: [u8; 32] = pk_raw
@@ -1029,7 +1443,33 @@ impl AnchorReceipt {
         let sig = Signature::from_bytes(&sig_arr);
         let digest = self.signing_digest();
         vk.verify(&digest, &sig)
-            .map_err(|e| ProtoError::SignatureError(format!("anchor receipt sig invalid: {e}")))
+            .map_err(|e| ProtoError::SignatureError(format!("anchor receipt sig invalid: {e}")))?;
+
+        match self.sig_alg {
+            SignatureAlgorithm::Ed25519 => {
+                if self.anchor_pq_signature_hex.is_some() {
+                    return Err(ProtoError::SignatureError(
+                        "unexpected anchor_pq_signature_hex when sig_alg is ed25519".into(),
+                    ));
+                }
+                Ok(false)
+            }
+            SignatureAlgorithm::Ed25519MlDsa65 => {
+                let pq_pk = anchor_pq_pubkey_hex.ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "hybrid ed25519+ml-dsa-65 receipt cannot be verified: anchor missing pq_public_key_hex in registry".into(),
+                    )
+                })?;
+                let pq_sig = self.anchor_pq_signature_hex.as_deref().ok_or_else(|| {
+                    ProtoError::SignatureError(
+                        "hybrid ed25519+ml-dsa-65 receipt missing anchor_pq_signature_hex".into(),
+                    )
+                })?;
+                let pq_digest = self.hybrid_pq_signing_digest();
+                verify_ml_dsa_65_hex(pq_pk, &pq_digest, pq_sig, "receipt.anchor_pq_signature_hex")?;
+                Ok(self.kem_alg == Some(KemAlgorithm::X25519MlKem768))
+            }
+        }
     }
 }
 
@@ -1603,6 +2043,187 @@ mod tests {
         assert!(matches!(
             finish_phase1_client(c_low_a, &low_a_resp, &dev_pol, now),
             Err(ProtoError::WeakDhSharedSecret)
+        ));
+    }
+
+    #[test]
+    fn test_phase1_v3_hybrid_pq_roundtrip_and_adversarial_rejections() {
+        use pog_tee::SoftwareDevProvider;
+        let prover_kp = WorkloadKeypair::generate();
+        let prover_pq_kp = MlDsa65Keypair::generate().unwrap();
+        let anchor_sk = SigningKey::generate(&mut OsRng);
+        let anchor_pk_hex = hex::encode(anchor_sk.verifying_key().to_bytes());
+        let anchor_pq_kp = MlDsa65Keypair::generate().unwrap();
+        let anchor_pq_pk_hex = anchor_pq_kp.public_key_hex();
+        let prover_tee = SoftwareDevProvider::new("aa".repeat(32));
+        let anchor_tee = SoftwareDevProvider::new("bb".repeat(32));
+        let dev_pol = AttestationPolicy::allow_dev_software();
+        let epoch = [0x66u8; 32];
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        let prover_quote = prover_tee
+            .attest(&prover_kp.public_key_bytes(), &epoch, None)
+            .unwrap();
+
+        // 1. Full valid Phase 1 v3 hybrid roundtrip (X25519+ML-KEM-768 + Ed25519+ML-DSA-65).
+        let client_hs = start_phase1_client_v3(
+            &prover_kp,
+            &prover_pq_kp,
+            prover_quote.clone(),
+            &epoch,
+            "anchor-pq-v3",
+            &anchor_pk_hex,
+            Some(&anchor_pq_pk_hex),
+            TeeVendor::SoftwareDev,
+            55010,
+            4,
+        )
+        .unwrap();
+        assert_eq!(client_hs.protocol_version, PHASE1_PROTOCOL_VERSION_V3);
+        let anchor_hs = accept_phase1_anchor_with_pq(
+            &client_hs.init_req,
+            "anchor-pq-v3",
+            &anchor_sk,
+            Some(&anchor_pq_kp),
+            true, // require_pq = true
+            &anchor_tee,
+            &dev_pol,
+            &[0x99u8; 32],
+            "198.51.100.77",
+            40200,
+            16,
+            now,
+        )
+        .unwrap();
+        assert_eq!(anchor_hs.protocol_version, PHASE1_PROTOCOL_VERSION_V3);
+        let completed = finish_phase1_client(client_hs, &anchor_hs.init_resp, &dev_pol, now).unwrap();
+        verify_phase1_confirm(&anchor_hs, &completed.confirm).unwrap();
+        assert_eq!(anchor_hs.keys.phase2_mac_key, completed.keys.phase2_mac_key);
+
+        // 2. Tampered ML-DSA-65 signature on Prover init (while Ed25519 stays valid) -> REJECTED!
+        let c_bad_pq = start_phase1_client_v3(
+            &prover_kp,
+            &prover_pq_kp,
+            prover_quote.clone(),
+            &epoch,
+            "anchor-pq-v3",
+            &anchor_pk_hex,
+            Some(&anchor_pq_pk_hex),
+            TeeVendor::SoftwareDev,
+            55010,
+            4,
+        )
+        .unwrap();
+        let mut req_bad_pq = c_bad_pq.init_req.clone();
+        req_bad_pq.prover_init_pq_sig_hex = Some("00".repeat(crate::pq::ML_DSA_65_SIG_LEN));
+        assert!(accept_phase1_anchor_with_pq(
+            &req_bad_pq,
+            "anchor-pq-v3",
+            &anchor_sk,
+            Some(&anchor_pq_kp),
+            true,
+            &anchor_tee,
+            &dev_pol,
+            &[0x99u8; 32],
+            "198.51.100.77",
+            40200,
+            16,
+            now,
+        )
+        .is_err());
+
+        // 3. Tampered ML-KEM-768 ciphertext in Anchor response -> client rejects (sig or confirm MAC)!
+        let c_bad_ct = start_phase1_client_v3(
+            &prover_kp,
+            &prover_pq_kp,
+            prover_quote.clone(),
+            &epoch,
+            "anchor-pq-v3",
+            &anchor_pk_hex,
+            Some(&anchor_pq_pk_hex),
+            TeeVendor::SoftwareDev,
+            55010,
+            4,
+        )
+        .unwrap();
+        let a_hs2 = accept_phase1_anchor_with_pq(
+            &c_bad_ct.init_req,
+            "anchor-pq-v3",
+            &anchor_sk,
+            Some(&anchor_pq_kp),
+            true,
+            &anchor_tee,
+            &dev_pol,
+            &[0x99u8; 32],
+            "198.51.100.77",
+            40200,
+            16,
+            now,
+        )
+        .unwrap();
+        let mut resp_bad_ct = a_hs2.init_resp.clone();
+        // Even if an attacker could re-sign Ed25519 + ML-DSA-65 with altered ciphertext, confirm MAC diverges!
+        let mut ct_bytes = hex::decode(resp_bad_ct.anchor_ml_kem_768_ct_hex.as_ref().unwrap()).unwrap();
+        ct_bytes[0] ^= 0xff;
+        resp_bad_ct.anchor_ml_kem_768_ct_hex = Some(hex::encode(ct_bytes));
+        let h_ct = resp_bad_ct
+            .anchor_resp_transcript_hash(&c_bad_ct.init_transcript_hash)
+            .unwrap();
+        resp_bad_ct.anchor_resp_sig_hex = hex::encode(anchor_sk.sign(&h_ct).to_bytes());
+        resp_bad_ct.anchor_resp_pq_sig_hex = Some(anchor_pq_kp.sign_hex(&h_ct).unwrap());
+        assert!(matches!(
+            finish_phase1_client(c_bad_ct, &resp_bad_ct, &dev_pol, now),
+            Err(ProtoError::InvalidMac)
+        ));
+
+        // 4. v3 -> v2 downgrade response MUST be rejected by client!
+        let c_down = start_phase1_client_v3(
+            &prover_kp,
+            &prover_pq_kp,
+            prover_quote.clone(),
+            &epoch,
+            "anchor-pq-v3",
+            &anchor_pk_hex,
+            Some(&anchor_pq_pk_hex),
+            TeeVendor::SoftwareDev,
+            55010,
+            4,
+        )
+        .unwrap();
+        let mut resp_down = a_hs2.init_resp.clone();
+        resp_down.protocol_version = PHASE1_PROTOCOL_VERSION;
+        assert!(matches!(
+            finish_phase1_client(c_down, &resp_down, &dev_pol, now),
+            Err(ProtoError::UnsupportedProtocolVersion { .. })
+        ));
+
+        // 5. Classical v2 request MUST be rejected when anchor sets require_pq = true!
+        let c_v2 = start_phase1_client(
+            &prover_kp,
+            prover_quote,
+            &epoch,
+            "anchor-pq-v3",
+            &anchor_pk_hex,
+            TeeVendor::SoftwareDev,
+            55010,
+            4,
+        )
+        .unwrap();
+        assert!(matches!(
+            accept_phase1_anchor_with_pq(
+                &c_v2.init_req,
+                "anchor-pq-v3",
+                &anchor_sk,
+                Some(&anchor_pq_kp),
+                true,
+                &anchor_tee,
+                &dev_pol,
+                &[0x99u8; 32],
+                "198.51.100.77",
+                40200,
+                16,
+                now,
+            ),
+            Err(ProtoError::UnsupportedProtocolVersion { expected: 3, got: 2 })
         ));
     }
 }

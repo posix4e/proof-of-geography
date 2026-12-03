@@ -69,6 +69,10 @@ pub struct AnchorDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub https_url: Option<String>,
     pub public_key_hex: String,
+    /// Optional NIST FIPS 204 ML-DSA-65 public key hex (1952 bytes) for hybrid post-quantum
+    /// Phase 1 v3 handshakes and `ed25519+ml-dsa-65` receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key_hex: Option<String>,
     /// Optional explicit failure-domain label (e.g., "aws-us-west-2-hnl-1a/AS16509" or
     /// "vultr-hnl-drfortress/AS20473") to distinguish independent networks/facilities.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,6 +477,7 @@ mod tests {
                 endpoint_udp: "1.2.3.4:7444".into(),
                 https_url: None,
                 public_key_hex: "aa".repeat(32),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -509,6 +514,7 @@ mod tests {
                     endpoint_udp: "198.51.100.11:7444".into(),
                     https_url: Some("https://hnl-aws.a.proofofgeography.com".into()),
                     public_key_hex: "11".repeat(32),
+                    pq_public_key_hex: None,
                     failure_domain: Some("aws-us-west-2-hnl-1a/AS16509".into()),
                     asn: Some(16509),
                     diagnostic_only: true,
@@ -527,6 +533,7 @@ mod tests {
                     endpoint_udp: "198.51.100.22:7444".into(),
                     https_url: Some("https://hnl-vultr.a.proofofgeography.com".into()),
                     public_key_hex: "22".repeat(32),
+                    pq_public_key_hex: None,
                     failure_domain: Some("vultr-hnl-drfortress/AS20473".into()),
                     asn: Some(20473),
                     diagnostic_only: true,

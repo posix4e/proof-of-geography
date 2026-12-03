@@ -10,10 +10,12 @@ use chrono::Utc;
 use clap::Parser;
 use ed25519_dalek::{Signer, SigningKey};
 use pog_proto::{
-    accept_phase1_anchor, bind_low_latency_udp, decode_udp_punch, enclave_measure_vsock_round,
-    measure_udp_round, read_vsock_frame, verify_phase1_confirm, write_vsock_frame,
-    AnchorEndorsement, AnchorReceipt, EnclaveToHostMsg, HostToEnclaveMsg, Phase1Confirm,
-    Phase1InitRequest, DEFAULT_NITRO_VSOCK_PORT, PHASE1_PROTOCOL_VERSION, PUNCH_PACKET_SIZE,
+    accept_phase1_anchor_with_pq, bind_low_latency_udp, decode_udp_punch,
+    enclave_measure_vsock_round, measure_udp_round, read_vsock_frame, verify_phase1_confirm,
+    write_vsock_frame, AnchorEndorsement, AnchorReceipt, EnclaveToHostMsg, HostToEnclaveMsg,
+    KemAlgorithm, MlDsa65Keypair, Phase1Confirm, Phase1InitRequest, SignatureAlgorithm,
+    DEFAULT_NITRO_VSOCK_PORT, PHASE1_PROTOCOL_VERSION, PHASE1_PROTOCOL_VERSION_V3,
+    PUNCH_PACKET_SIZE,
 };
 #[cfg(target_os = "linux")]
 use pog_proto::PACKET_SIZE;
@@ -32,7 +34,9 @@ use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 /// Hard security caps to protect public Anchor nodes from memory exhaustion, Slowloris, and bandwidth abuse.
-const MAX_LINE_BYTES: u64 = 32 * 1024;
+/// 64 KiB accommodates both hardware TDX/SEV-SNP quotes and Phase 1 v3 hybrid ML-KEM-768 + ML-DSA-65 frames.
+const MAX_LINE_BYTES: u64 = 64 * 1024;
+const MAX_ENDORSEMENT_BYTES: usize = 24 * 1024;
 const MAX_CONFIRM_LINE_BYTES: u64 = 512;
 const MAX_ROUNDS: u16 = 16;
 const PHASE1_READ_TIMEOUT: Duration = Duration::from_secs(4);
@@ -88,6 +92,14 @@ struct Args {
     /// to verify endorsement signatures locally before serving them on `/info`.
     #[arg(long)]
     operator_root_pk_hex: Option<String>,
+    /// Optional pinned operator ML-DSA-65 root public key hex (also checks POG_ROOT_PQ_PUBLIC_KEY_HEX)
+    /// to verify hybrid post-quantum endorsement signatures.
+    #[arg(long)]
+    operator_root_pq_pk_hex: Option<String>,
+    /// Require hybrid post-quantum Phase 1 v3 (`X25519+ML-KEM-768` + `Ed25519+ML-DSA-65`) and
+    /// reject classical Phase 1 v2 handshakes (default false for backwards-compatible rollout).
+    #[arg(long, default_value_t = false)]
+    require_pq: bool,
     /// Run inside an AWS Nitro Enclave listening on `AF_VSOCK` port (e.g., 7443) with zero network interfaces.
     /// All NSM attestation, X25519 key agreement, Phase 2 BLAKE3-MAC timing, and Ed25519 receipt signing
     /// happen strictly inside enclave RAM.
@@ -155,6 +167,8 @@ struct AnchorState {
     anchor_id: String,
     cloud_provider: String,
     signing_key: SigningKey,
+    pq_keypair: MlDsa65Keypair,
+    require_pq: bool,
     cookie_secret: [u8; 32],
     tee_provider: Box<dyn TeeProvider>,
     tee_policy: AttestationPolicy,
@@ -167,15 +181,18 @@ struct AnchorState {
     in_memory_endorsement: RwLock<Option<AnchorEndorsement>>,
     endorsement_path: PathBuf,
     operator_root_pk_hex: Option<String>,
+    operator_root_pq_pk_hex: Option<String>,
 }
 
 /// Strictly validate an `AnchorEndorsement` struct against live anchor identity, RAM key, time,
-/// and optional pinned operator root public key.
+/// and optional pinned operator root public key (plus optional hybrid ML-DSA-65 PQ keys).
 fn validate_endorsement_cert(
     cert: AnchorEndorsement,
     expected_anchor_id: &str,
     live_pk_hex: &str,
+    live_pq_pk_hex: Option<&str>,
     pinned_root_pk_hex: Option<&str>,
+    pinned_root_pq_pk_hex: Option<&str>,
     now_unix_s: u64,
 ) -> (Option<AnchorEndorsement>, &'static str) {
     if cert.anchor_id != expected_anchor_id {
@@ -184,11 +201,21 @@ fn validate_endorsement_cert(
     if !cert.anchor_public_key_hex.eq_ignore_ascii_case(live_pk_hex) {
         return (None, "key_mismatch");
     }
+    if let (Some(cert_pq_pk), Some(live_pq_pk)) =
+        (cert.anchor_pq_public_key_hex.as_deref(), live_pq_pk_hex)
+    {
+        if !cert_pq_pk.eq_ignore_ascii_case(live_pq_pk) {
+            return (None, "pq_key_mismatch");
+        }
+    }
     if now_unix_s > cert.expires_at_unix_s {
         return (None, "expired");
     }
     if let Some(root_pk) = pinned_root_pk_hex {
-        if cert.verify(root_pk, now_unix_s).is_err() {
+        if cert
+            .verify_with_pq(root_pk, pinned_root_pq_pk_hex, false, now_unix_s)
+            .is_err()
+        {
             return (None, "invalid_signature");
         }
     }
@@ -199,11 +226,32 @@ fn validate_endorsement_cert(
 /// in-RAM public key, `anchor_id`, current time, and optional pinned operator root public key.
 ///
 /// Always rejects old/stale endorsements after a restart or key rotation!
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn load_verified_endorsement(
     path: &std::path::Path,
     expected_anchor_id: &str,
     live_pk_hex: &str,
     pinned_root_pk_hex: Option<&str>,
+    now_unix_s: u64,
+) -> (Option<AnchorEndorsement>, &'static str) {
+    load_verified_endorsement_with_pq(
+        path,
+        expected_anchor_id,
+        live_pk_hex,
+        None,
+        pinned_root_pk_hex,
+        None,
+        now_unix_s,
+    )
+}
+
+fn load_verified_endorsement_with_pq(
+    path: &std::path::Path,
+    expected_anchor_id: &str,
+    live_pk_hex: &str,
+    live_pq_pk_hex: Option<&str>,
+    pinned_root_pk_hex: Option<&str>,
+    pinned_root_pq_pk_hex: Option<&str>,
     now_unix_s: u64,
 ) -> (Option<AnchorEndorsement>, &'static str) {
     let raw = match std::fs::read_to_string(path) {
@@ -218,7 +266,9 @@ fn load_verified_endorsement(
         cert,
         expected_anchor_id,
         live_pk_hex,
+        live_pq_pk_hex,
         pinned_root_pk_hex,
+        pinned_root_pq_pk_hex,
         now_unix_s,
     )
 }
@@ -229,6 +279,7 @@ fn resolve_verified_endorsement(
     live_pk_hex: &str,
     now_unix_s: u64,
 ) -> (Option<AnchorEndorsement>, &'static str) {
+    let live_pq_pk_hex = state.pq_keypair.public_key_hex();
     if let Some(ref mem_cert) = *state
         .in_memory_endorsement
         .read()
@@ -238,18 +289,22 @@ fn resolve_verified_endorsement(
             mem_cert.clone(),
             effective_anchor_id,
             live_pk_hex,
+            Some(&live_pq_pk_hex),
             state.operator_root_pk_hex.as_deref(),
+            state.operator_root_pq_pk_hex.as_deref(),
             now_unix_s,
         );
         if ok_cert.is_some() {
             return (ok_cert, status);
         }
     }
-    load_verified_endorsement(
+    load_verified_endorsement_with_pq(
         &state.endorsement_path,
         effective_anchor_id,
         live_pk_hex,
+        Some(&live_pq_pk_hex),
         state.operator_root_pk_hex.as_deref(),
+        state.operator_root_pq_pk_hex.as_deref(),
         now_unix_s,
     )
 }
@@ -304,6 +359,15 @@ fn build_fresh_attest_payload_with_id(
         &quote.workload_measurement_hex,
     );
     let pop_sig_hex = hex::encode(state.signing_key.sign(&pop_msg).to_bytes());
+    let pop_pq_sig_hex = state
+        .pq_keypair
+        .sign_hex(&pop_msg)
+        .map_err(|e| format!("ML-DSA-65 PoP signing failed: {e}"))?;
+    let supported_versions: Vec<u8> = if state.require_pq {
+        vec![PHASE1_PROTOCOL_VERSION_V3]
+    } else {
+        vec![PHASE1_PROTOCOL_VERSION, PHASE1_PROTOCOL_VERSION_V3]
+    };
     let (operator_endorsement, endorsement_status) =
         resolve_verified_endorsement(state, effective_anchor_id, &pk_hex, now);
     let vendor = state.tee_provider.vendor();
@@ -316,7 +380,10 @@ fn build_fresh_attest_payload_with_id(
         "fresh_caller_nonce": true,
         "caller_nonce_hex": norm_nonce_hex,
         "public_key_hex": pk_hex,
+        "pq_public_key_hex": state.pq_keypair.public_key_hex(),
+        "supported_protocol_versions": supported_versions,
         "proof_of_possession_sig_hex": pop_sig_hex,
+        "proof_of_possession_pq_sig_hex": pop_pq_sig_hex,
         "tee_quote": quote,
         "operator_endorsement": operator_endorsement,
         "endorsement_status": endorsement_status,
@@ -349,6 +416,11 @@ fn build_info_payload_with_id(
     let (operator_endorsement, endorsement_status) =
         resolve_verified_endorsement(state, effective_anchor_id, &pk_hex, now);
     let vendor = state.tee_provider.vendor();
+    let supported_versions: Vec<u8> = if state.require_pq {
+        vec![PHASE1_PROTOCOL_VERSION_V3]
+    } else {
+        vec![PHASE1_PROTOCOL_VERSION, PHASE1_PROTOCOL_VERSION_V3]
+    };
     serde_json::json!({
         "anchor_id": effective_anchor_id,
         "cloud_provider": state.cloud_provider,
@@ -356,6 +428,8 @@ fn build_info_payload_with_id(
         "hardware_tee_device": vendor.is_production_hardware_tee(),
         "ephemeral_key_in_ram": true,
         "public_key_hex": pk_hex,
+        "pq_public_key_hex": state.pq_keypair.public_key_hex(),
+        "supported_protocol_versions": supported_versions,
         "bootstrap_nonce": bootstrap_nonce,
         "tee_quote": quote,
         "operator_endorsement": operator_endorsement,
@@ -510,11 +584,17 @@ async fn main() -> Result<()> {
     let operator_root_pk_hex = args
         .operator_root_pk_hex
         .or_else(|| std::env::var("POG_ROOT_PUBLIC_KEY_HEX").ok());
+    let operator_root_pq_pk_hex = args
+        .operator_root_pq_pk_hex
+        .or_else(|| std::env::var("POG_ROOT_PQ_PUBLIC_KEY_HEX").ok());
+    let pq_keypair = MlDsa65Keypair::generate()?;
 
     let state = Arc::new(AnchorState {
         anchor_id: args.anchor_id.clone(),
         cloud_provider: args.cloud_provider.clone(),
         signing_key,
+        pq_keypair,
+        require_pq: args.require_pq,
         cookie_secret,
         tee_provider,
         tee_policy,
@@ -530,6 +610,7 @@ async fn main() -> Result<()> {
         in_memory_endorsement: RwLock::new(None),
         endorsement_path,
         operator_root_pk_hex,
+        operator_root_pq_pk_hex,
     });
 
     // Mode B: Running INSIDE an AWS Nitro Enclave on AF_VSOCK (zero network interfaces!).
@@ -673,10 +754,12 @@ fn handle_enclave_session_stream<S: Read + Write>(
                 .unwrap_or(&state.anchor_id)
                 .to_string();
             let now = Utc::now().timestamp().max(0) as u64;
-            let anchor_hs = match accept_phase1_anchor(
+            let anchor_hs = match accept_phase1_anchor_with_pq(
                 &init_req,
                 &effective_id,
                 &state.signing_key,
+                Some(&state.pq_keypair),
+                state.require_pq,
                 state.tee_provider.as_ref(),
                 &state.tee_policy,
                 &state.cookie_secret,
@@ -687,7 +770,7 @@ fn handle_enclave_session_stream<S: Read + Write>(
             ) {
                 Ok(hs) => hs,
                 Err(e) => {
-                    let message = format!("Phase 1 v2 authentication rejected: {e}");
+                    let message = format!("Phase 1 authentication rejected: {e}");
                     let _ = write_vsock_frame(
                         stream,
                         &EnclaveToHostMsg::Error {
@@ -763,9 +846,20 @@ fn handle_enclave_session_stream<S: Read + Write>(
                 rtt_p50_us,
                 rtt_samples_us: samples,
                 measured_at_unix_s: Utc::now().timestamp().max(0) as u64,
+                sig_alg: SignatureAlgorithm::Ed25519,
+                kem_alg: None,
                 anchor_signature_hex: String::new(),
+                anchor_pq_signature_hex: None,
             };
-            receipt.sign(&state.signing_key);
+            if anchor_hs.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+                receipt.sign_hybrid(
+                    &state.signing_key,
+                    &state.pq_keypair,
+                    KemAlgorithm::X25519MlKem768,
+                )?;
+            } else {
+                receipt.sign(&state.signing_key);
+            }
 
             write_vsock_frame(stream, &EnclaveToHostMsg::Phase2Receipt { receipt })?;
             Ok(())
@@ -971,6 +1065,7 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
         let pmin = args.udp_port_min;
         let pmax = args.udp_port_max;
         let aid_tcp = anchor_id.clone();
+        let require_pq = args.require_pq;
         tokio::spawn(async move {
             let _permit = permit;
             let _ = tokio::time::timeout(SESSION_TOTAL_TIMEOUT, async move {
@@ -979,8 +1074,17 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
                 let mut buf_reader = BufReader::new(reader);
                 let line = read_bounded_line(&mut buf_reader, MAX_LINE_BYTES).await?;
                 let init_req: Phase1InitRequest = serde_json::from_str(line.trim())?;
-                if init_req.protocol_version != PHASE1_PROTOCOL_VERSION {
-                    anyhow::bail!("unsupported Phase 1 protocol_version {}", init_req.protocol_version);
+                let version_ok = if require_pq {
+                    init_req.protocol_version == PHASE1_PROTOCOL_VERSION_V3
+                } else {
+                    init_req.protocol_version == PHASE1_PROTOCOL_VERSION
+                        || init_req.protocol_version == PHASE1_PROTOCOL_VERSION_V3
+                };
+                if !version_ok {
+                    anyhow::bail!(
+                        "unsupported Phase 1 protocol_version {}",
+                        init_req.protocol_version
+                    );
                 }
                 if init_req.rounds == 0 || init_req.rounds > MAX_ROUNDS {
                     anyhow::bail!("invalid requested rounds {}", init_req.rounds);
@@ -1013,16 +1117,17 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
 
                 let session_id = init_resp.session_id;
                 let rounds = init_resp.negotiated_rounds;
+                let negotiated_version = init_resp.protocol_version;
                 let mut resp_json = serde_json::to_string(&init_resp)?;
                 resp_json.push('\n');
                 writer.write_all(resp_json.as_bytes()).await?;
                 writer.flush().await?;
 
-                // Phase 1 v2 requires authenticated JSON Phase1Confirm (rejects legacy plaintext READY!).
+                // Phase 1 v2/v3 requires authenticated JSON Phase1Confirm (rejects legacy plaintext READY!).
                 let confirm_line = read_bounded_line(&mut buf_reader, MAX_CONFIRM_LINE_BYTES).await?;
                 let prover_confirm: Phase1Confirm = serde_json::from_str(confirm_line.trim())
-                    .map_err(|e| anyhow::anyhow!("Expected v2 Phase1Confirm JSON (legacy READY rejected): {e}"))?;
-                if prover_confirm.protocol_version != PHASE1_PROTOCOL_VERSION
+                    .map_err(|e| anyhow::anyhow!("Expected Phase1Confirm JSON (legacy READY rejected): {e}"))?;
+                if prover_confirm.protocol_version != negotiated_version
                     || prover_confirm.session_id != session_id
                 {
                     anyhow::bail!("Phase1Confirm version or session_id mismatch");
@@ -1174,11 +1279,17 @@ where
         .map_err(|e| anyhow::anyhow!("Invalid or legacy unsigned Phase1InitRequest rejected: {e}"))?;
 
     // Fast fail-closed validation BEFORE binding an OS UDP socket (prevents unauthenticated port DoS!).
-    if init_req.protocol_version != PHASE1_PROTOCOL_VERSION {
+    let version_ok = if state.require_pq {
+        init_req.protocol_version == PHASE1_PROTOCOL_VERSION_V3
+    } else {
+        init_req.protocol_version == PHASE1_PROTOCOL_VERSION
+            || init_req.protocol_version == PHASE1_PROTOCOL_VERSION_V3
+    };
+    if !version_ok {
         anyhow::bail!(
-            "Unsupported Phase 1 protocol_version {} (expected {})",
+            "Unsupported Phase 1 protocol_version {} (require_pq={})",
             init_req.protocol_version,
-            PHASE1_PROTOCOL_VERSION
+            state.require_pq
         );
     }
     let _ = init_req.prover_init_transcript_hash()?;
@@ -1187,10 +1298,12 @@ where
     let now = Utc::now().timestamp().max(0) as u64;
     let peer_ip_str = peer_addr.ip().to_string();
 
-    let anchor_hs = accept_phase1_anchor(
+    let anchor_hs = accept_phase1_anchor_with_pq(
         &init_req,
         &state.anchor_id,
         &state.signing_key,
+        Some(&state.pq_keypair),
+        state.require_pq,
         state.tee_provider.as_ref(),
         &state.tee_policy,
         &state.cookie_secret,
@@ -1205,10 +1318,10 @@ where
     writer.write_all(resp_json.as_bytes()).await?;
     writer.flush().await?;
 
-    // Phase 1 v2 Message 3: require explicit authenticated Phase1Confirm JSON (rejects legacy READY!).
+    // Phase 1 v2/v3 Message 3: require explicit authenticated Phase1Confirm JSON (rejects legacy READY!).
     let confirm_line = read_bounded_line(&mut buf_reader, MAX_CONFIRM_LINE_BYTES).await?;
     let prover_confirm: Phase1Confirm = serde_json::from_str(confirm_line.trim()).map_err(|e| {
-        anyhow::anyhow!("Expected v2 Phase1Confirm JSON before Phase 2 (legacy READY rejected): {e}")
+        anyhow::anyhow!("Expected Phase1Confirm JSON before Phase 2 (legacy READY rejected): {e}")
     })?;
     verify_phase1_confirm(&anchor_hs, &prover_confirm)?;
 
@@ -1243,9 +1356,20 @@ where
         rtt_p50_us,
         rtt_samples_us: samples,
         measured_at_unix_s: Utc::now().timestamp().max(0) as u64,
+        sig_alg: SignatureAlgorithm::Ed25519,
+        kem_alg: None,
         anchor_signature_hex: String::new(),
+        anchor_pq_signature_hex: None,
     };
-    receipt.sign(&state.signing_key);
+    if anchor_hs.protocol_version == PHASE1_PROTOCOL_VERSION_V3 {
+        receipt.sign_hybrid(
+            &state.signing_key,
+            &state.pq_keypair,
+            KemAlgorithm::X25519MlKem768,
+        )?;
+    } else {
+        receipt.sign(&state.signing_key);
+    }
 
     let mut receipt_json = serde_json::to_string(&receipt)?;
     receipt_json.push('\n');
@@ -1255,9 +1379,11 @@ where
     info!(
         anchor = %state.anchor_id,
         peer = %peer_addr.ip(),
+        protocol_version = anchor_hs.protocol_version,
+        sig_alg = receipt.sig_alg.as_str(),
         rtt_min_us,
         rtt_p50_us,
-        "Issued signed AnchorReceipt (Phase 1 v2 authenticated)"
+        "Issued signed AnchorReceipt"
     );
     Ok(())
 }
@@ -1289,10 +1415,10 @@ async fn anchor_post_endorsement_handler(
     AxumState(state): AxumState<Arc<AnchorState>>,
     body: Bytes,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    if body.len() > 8192 {
+    if body.len() > MAX_ENDORSEMENT_BYTES {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({ "error": "endorsement payload exceeds 8192 bytes" })),
+            Json(serde_json::json!({ "error": format!("endorsement payload exceeds {MAX_ENDORSEMENT_BYTES} bytes") })),
         ));
     }
     let Some(root_pk) = state.operator_root_pk_hex.as_deref() else {
@@ -1308,12 +1434,15 @@ async fn anchor_post_endorsement_handler(
         )
     })?;
     let live_pk_hex = hex::encode(state.signing_key.verifying_key().to_bytes());
+    let live_pq_pk_hex = state.pq_keypair.public_key_hex();
     let now = Utc::now().timestamp().max(0) as u64;
     let (verified_opt, status) = validate_endorsement_cert(
         cert,
         &state.anchor_id,
         &live_pk_hex,
+        Some(&live_pq_pk_hex),
         Some(root_pk),
+        state.operator_root_pq_pk_hex.as_deref(),
         now,
     );
     let Some(verified_cert) = verified_opt else {
@@ -1429,6 +1558,8 @@ mod tests {
             anchor_id: "local-anchor-01".into(),
             cloud_provider: "aws".into(),
             signing_key: anchor_sk,
+            pq_keypair: MlDsa65Keypair::generate().unwrap(),
+            require_pq: false,
             cookie_secret: [0x33u8; 32],
             tee_provider: Box::new(SoftwareDevProvider::new("ee".repeat(32))),
             tee_policy: AttestationPolicy::allow_dev_software(),
@@ -1441,6 +1572,7 @@ mod tests {
             in_memory_endorsement: RwLock::new(None),
             endorsement_path: PathBuf::from("/nonexistent/endorsement.json"),
             operator_root_pk_hex: None,
+            operator_root_pq_pk_hex: None,
         });
 
         // 1. Verify AttestFresh binds the per-region anchor_id supplied by the host relay (shared EIF!)
@@ -1579,6 +1711,8 @@ mod tests {
             anchor_id: anchor_id.into(),
             cloud_provider: "aws".into(),
             signing_key: anchor_sk,
+            pq_keypair: MlDsa65Keypair::generate().unwrap(),
+            require_pq: false,
             cookie_secret: [0x55u8; 32],
             tee_provider: Box::new(SoftwareDevProvider::new("ee".repeat(32))),
             tee_policy: AttestationPolicy::allow_dev_software(),
@@ -1591,6 +1725,7 @@ mod tests {
             in_memory_endorsement: RwLock::new(None),
             endorsement_path: PathBuf::from("/nonexistent/endorsement.json"),
             operator_root_pk_hex: None,
+            operator_root_pq_pk_hex: None,
         });
         (state, anchor_pk_hex)
     }
@@ -2017,6 +2152,8 @@ mod tests {
             anchor_id: "gcp-europe-west3-frankfurt".into(),
             cloud_provider: "gcp".into(),
             signing_key: sk,
+            pq_keypair: MlDsa65Keypair::generate().unwrap(),
+            require_pq: false,
             cookie_secret: [9u8; 32],
             tee_provider: Box::new(SoftwareDevProvider::new("ab".repeat(48))),
             tee_policy: AttestationPolicy::allow_dev_software(),
@@ -2029,6 +2166,7 @@ mod tests {
             in_memory_endorsement: RwLock::new(None),
             endorsement_path: PathBuf::from("/nonexistent/endorsement.json"),
             operator_root_pk_hex: None,
+            operator_root_pq_pk_hex: None,
         };
 
         // Reject short / invalid caller nonces
@@ -2077,6 +2215,8 @@ mod tests {
                 anchor_id: "azure-uksouth-london-cvm".into(),
                 cloud_provider: "azure".into(),
                 signing_key: SigningKey::from_bytes(&anchor_sk.to_bytes()),
+                pq_keypair: MlDsa65Keypair::generate().unwrap(),
+                require_pq: false,
                 cookie_secret: [7u8; 32],
                 tee_provider: Box::new(SoftwareDevProvider::new("cd".repeat(48))),
                 tee_policy: AttestationPolicy::allow_dev_software(),
@@ -2089,6 +2229,7 @@ mod tests {
                 in_memory_endorsement: RwLock::new(None),
                 endorsement_path: PathBuf::from("/nonexistent/endorsement.json"),
                 operator_root_pk_hex: pinned_root,
+                operator_root_pq_pk_hex: None,
             })
         };
 
@@ -2113,10 +2254,10 @@ mod tests {
 
         let state = make_state(Some(root_pk_hex.clone()));
 
-        // 2. Oversized body (> 8192 bytes) MUST be rejected with 413
+        // 2. Oversized body (> MAX_ENDORSEMENT_BYTES) MUST be rejected with 413
         let err_big = anchor_post_endorsement_handler(
             AxumState(Arc::clone(&state)),
-            Bytes::from(vec![b' '; 8193]),
+            Bytes::from(vec![b' '; MAX_ENDORSEMENT_BYTES + 1]),
         )
         .await
         .unwrap_err();
@@ -2180,5 +2321,257 @@ mod tests {
             attest["operator_endorsement"]["anchor_id"],
             "azure-uksouth-london-cvm"
         );
+    }
+
+    #[tokio::test]
+    async fn test_phase1_v3_hybrid_pq_direct_tcp_and_nitro_vsock_and_require_pq() {
+        let (state, anchor_pk_hex) = make_test_anchor_state("gcp-pq-v3-anchor-01");
+        let anchor_pq_pk_hex = state.pq_keypair.public_key_hex();
+
+        // /info and /attest must publish pq_public_key_hex and supported_protocol_versions [2, 3].
+        let info = build_info_payload(&state, "pq-bootstrap".into());
+        assert_eq!(info["pq_public_key_hex"], anchor_pq_pk_hex);
+        assert_eq!(info["supported_protocol_versions"], serde_json::json!([2, 3]));
+
+        let prover_kp = WorkloadKeypair::generate();
+        let prover_pq_kp = MlDsa65Keypair::generate().unwrap();
+        let epoch = [0xD3u8; 32];
+        let now = Utc::now().timestamp().max(0) as u64;
+        let prover_quote = SoftwareDevProvider::new("ee".repeat(32))
+            .attest(&prover_kp.public_key_bytes(), &epoch, None)
+            .unwrap();
+
+        // 1. Direct TCP/UDP Anchor Phase 1 v3 -> hybrid Ed25519+ML-DSA-65 AnchorReceipt!
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let tcp_addr = listener.local_addr().unwrap();
+            let st_c = Arc::clone(&state);
+            let srv = tokio::spawn(async move {
+                let (stream, peer) = listener.accept().await.unwrap();
+                handle_prover_session(stream, peer, st_c).await
+            });
+
+            let udp_sock =
+                bind_low_latency_udp("127.0.0.1:0".parse().unwrap(), Duration::from_secs(2))
+                    .unwrap();
+            let local_udp_port = udp_sock.local_addr().unwrap().port();
+            let client_hs = pog_proto::start_phase1_client_v3(
+                &prover_kp,
+                &prover_pq_kp,
+                prover_quote.clone(),
+                &epoch,
+                "gcp-pq-v3-anchor-01",
+                &anchor_pk_hex,
+                Some(&anchor_pq_pk_hex),
+                pog_tee::TeeVendor::SoftwareDev,
+                local_udp_port,
+                3,
+            )
+            .unwrap();
+            assert_eq!(client_hs.init_req.protocol_version, PHASE1_PROTOCOL_VERSION_V3);
+
+            let stream = tokio::net::TcpStream::connect(tcp_addr).await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut br = BufReader::new(r);
+            let mut req_line = serde_json::to_string(&client_hs.init_req).unwrap();
+            req_line.push('\n');
+            w.write_all(req_line.as_bytes()).await.unwrap();
+            w.flush().await.unwrap();
+
+            let mut resp_line = String::new();
+            br.read_line(&mut resp_line).await.unwrap();
+            let init_resp: pog_proto::Phase1InitResponse =
+                serde_json::from_str(resp_line.trim()).unwrap();
+            assert_eq!(init_resp.protocol_version, PHASE1_PROTOCOL_VERSION_V3);
+            assert_eq!(init_resp.kem_alg, Some(KemAlgorithm::X25519MlKem768));
+            assert_eq!(init_resp.sig_alg, Some(SignatureAlgorithm::Ed25519MlDsa65));
+
+            let completed = pog_proto::finish_phase1_client(
+                client_hs,
+                &init_resp,
+                &AttestationPolicy::allow_dev_software(),
+                now,
+            )
+            .unwrap();
+            let mut conf_line = serde_json::to_string(&completed.confirm).unwrap();
+            conf_line.push('\n');
+            w.write_all(conf_line.as_bytes()).await.unwrap();
+            w.flush().await.unwrap();
+
+            let punch = pog_proto::encode_udp_punch(completed.session_id, completed.cookie);
+            let anchor_udp_addr =
+                SocketAddr::new("127.0.0.1".parse().unwrap(), completed.anchor_udp_port);
+            let sid = completed.session_id;
+            let sk = completed.keys.phase2_mac_key;
+            let udp_task = tokio::task::spawn_blocking(move || {
+                udp_sock.send_to(&punch, anchor_udp_addr).unwrap();
+                for _ in 0..3 {
+                    pog_proto::respond_once_udp(&udp_sock, sid, &sk, &epoch).unwrap();
+                }
+            });
+            udp_task.await.unwrap();
+
+            resp_line.clear();
+            br.read_line(&mut resp_line).await.unwrap();
+            let receipt: AnchorReceipt = serde_json::from_str(resp_line.trim()).unwrap();
+            assert_eq!(receipt.sig_alg, SignatureAlgorithm::Ed25519MlDsa65);
+            assert_eq!(receipt.kem_alg, Some(KemAlgorithm::X25519MlKem768));
+            assert!(receipt.anchor_pq_signature_hex.is_some());
+            // Without anchor_pq_pk_hex, hybrid ed25519+ml-dsa-65 receipt MUST fail closed!
+            assert!(receipt.verify(&anchor_pk_hex).is_err());
+            assert!(receipt
+                .verify_hybrid(&anchor_pk_hex, Some(&anchor_pq_pk_hex))
+                .unwrap());
+            // Tampering PQ signature MUST fail verify_hybrid even while Ed25519 stays intact!
+            let mut bad_pq = receipt.clone();
+            bad_pq.anchor_pq_signature_hex = Some("00".repeat(pog_proto::ML_DSA_65_SIG_LEN));
+            assert!(bad_pq
+                .verify_hybrid(&anchor_pk_hex, Some(&anchor_pq_pk_hex))
+                .is_err());
+            srv.await.unwrap().unwrap();
+        }
+
+        // 2. Nitro Enclave vsock path Phase 1 v3 -> hybrid PQ receipt inside enclave RAM!
+        {
+            let (mut enc_s, mut host_s) = UnixStream::pair().unwrap();
+            let st_c = Arc::clone(&state);
+            let t = thread::spawn(move || handle_enclave_session_stream(&mut enc_s, &st_c).unwrap());
+            let client_hs = pog_proto::start_phase1_client_v3(
+                &prover_kp,
+                &prover_pq_kp,
+                prover_quote.clone(),
+                &epoch,
+                "aws-nitro-pq-01",
+                &anchor_pk_hex,
+                Some(&anchor_pq_pk_hex),
+                pog_tee::TeeVendor::SoftwareDev,
+                55123,
+                2,
+            )
+            .unwrap();
+            write_vsock_frame(
+                &mut host_s,
+                &HostToEnclaveMsg::Phase1Start {
+                    peer_ip: "198.51.100.99".into(),
+                    host_udp_port: 40200,
+                    anchor_id: Some("aws-nitro-pq-01".into()),
+                    init_req: client_hs.init_req.clone(),
+                },
+            )
+            .unwrap();
+            let EnclaveToHostMsg::Phase1Ready { init_resp, .. } =
+                read_vsock_frame(&mut host_s).unwrap()
+            else {
+                panic!("expected Phase1Ready");
+            };
+            let completed = pog_proto::finish_phase1_client(
+                client_hs,
+                &init_resp,
+                &AttestationPolicy::allow_dev_software(),
+                now,
+            )
+            .unwrap();
+            let sk = completed.keys.phase2_mac_key;
+            write_vsock_frame(
+                &mut host_s,
+                &HostToEnclaveMsg::Phase2Start {
+                    rounds: 2,
+                    prover_confirm: completed.confirm,
+                },
+            )
+            .unwrap();
+            for r in 0..2u16 {
+                let EnclaveToHostMsg::Phase2ChallengeDatagram { round, packet_hex } =
+                    read_vsock_frame(&mut host_s).unwrap()
+                else {
+                    panic!("expected challenge");
+                };
+                assert_eq!(round, r);
+                let ch = ChallengePacket::decode(&hex::decode(packet_hex).unwrap()).unwrap();
+                let mac = compute_challenge_mac(&sk, ch.session_id, ch.round, &ch.nonce, &epoch);
+                let resp = ResponsePacket {
+                    round: ch.round,
+                    session_id: ch.session_id,
+                    prover_proc_ns: 100,
+                    mac,
+                    nonce_echo: ch.nonce[0..8].try_into().unwrap(),
+                };
+                write_vsock_frame(
+                    &mut host_s,
+                    &HostToEnclaveMsg::Phase2ResponseDatagram {
+                        round,
+                        packet_hex: hex::encode(resp.encode()),
+                    },
+                )
+                .unwrap();
+            }
+            let EnclaveToHostMsg::Phase2Receipt { receipt } =
+                read_vsock_frame(&mut host_s).unwrap()
+            else {
+                panic!("expected receipt");
+            };
+            assert_eq!(receipt.sig_alg, SignatureAlgorithm::Ed25519MlDsa65);
+            assert!(receipt
+                .verify_hybrid(&anchor_pk_hex, Some(&anchor_pq_pk_hex))
+                .is_ok());
+            t.join().unwrap();
+        }
+
+        // 3. Anchor with require_pq = true MUST reject classical Phase 1 v2 handshakes!
+        {
+            let pq_only_sk = SigningKey::generate(&mut OsRng);
+            let pq_only_pk = hex::encode(pq_only_sk.verifying_key().to_bytes());
+            let pq_only_state = Arc::new(AnchorState {
+                anchor_id: "gcp-pq-only-01".into(),
+                cloud_provider: "gcp".into(),
+                signing_key: pq_only_sk,
+                pq_keypair: MlDsa65Keypair::generate().unwrap(),
+                require_pq: true,
+                cookie_secret: [0x44u8; 32],
+                tee_provider: Box::new(SoftwareDevProvider::new("ee".repeat(32))),
+                tee_policy: AttestationPolicy::allow_dev_software(),
+                udp_bind_ip: "127.0.0.1".parse().unwrap(),
+                udp_port_min: 40000,
+                udp_port_max: 40999,
+                concurrency_sem: Arc::new(Semaphore::new(4)),
+                rate_limiter: Mutex::new(RateLimiter::new(100, 100)),
+                info_cache: RwLock::new(None),
+                in_memory_endorsement: RwLock::new(None),
+                endorsement_path: PathBuf::from("/nonexistent/endorsement.json"),
+                operator_root_pk_hex: None,
+                operator_root_pq_pk_hex: None,
+            });
+            let v2_client = pog_proto::start_phase1_client(
+                &prover_kp,
+                prover_quote,
+                &epoch,
+                "gcp-pq-only-01",
+                &pq_only_pk,
+                pog_tee::TeeVendor::SoftwareDev,
+                55124,
+                3,
+            )
+            .unwrap();
+            let (server_io, mut client_io) = tokio::io::duplex(64 * 1024);
+            let (sr, sw) = tokio::io::split(server_io);
+            let peer: SocketAddr = "198.51.100.55:44321".parse().unwrap();
+            let srv = tokio::spawn(async move {
+                handle_prover_session_with_io(
+                    sr,
+                    sw,
+                    peer,
+                    pq_only_state,
+                    || Ok(((), 40599)),
+                    |_, _, _, _, _, _, _| async move { Ok(vec![500]) },
+                )
+                .await
+            });
+            let mut line = serde_json::to_string(&v2_client.init_req).unwrap();
+            line.push('\n');
+            client_io.write_all(line.as_bytes()).await.unwrap();
+            client_io.flush().await.unwrap();
+            drop(client_io);
+            assert!(srv.await.unwrap().is_err());
+        }
     }
 }

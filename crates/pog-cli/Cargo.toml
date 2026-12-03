@@ -8,7 +8,7 @@ description = "Proof of Geography CLI: offline verifier, red-team attack simulat
 [dependencies]
 pog-geo.workspace = true
 pog-tee.workspace = true
-pog-proto.workspace = true
+pog-proto = { workspace = true, features = ["pq-tls"] }
 pog-telemetry.workspace = true
 pog-log.workspace = true
 serde.workspace = true

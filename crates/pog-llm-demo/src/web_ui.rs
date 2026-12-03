@@ -292,7 +292,7 @@ print("Verification report:", http_client.last_report)</pre>
         <text x="600" y="35" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="700">MEASURED INTEL TDX CONFIDENTIAL SPACE</text>
         <text x="600" y="52" text-anchor="middle" fill="#94a3b8" font-size="10.5">FROM scratch · Zero SSH · Zero Shell · Empty cmd_override</text>
         <rect x="448" y="64" width="304" height="34" rx="7" fill="#0d242b" stroke="#38bdf8" stroke-width="1"/>
-        <text x="600" y="85" text-anchor="middle" fill="#e6edf8" font-size="11">rustls TLS 1.3 (RAM P-256 + ACME TLS-ALPN-01) + EKM</text>
+        <text x="600" y="85" text-anchor="middle" fill="#e6edf8" font-size="11">rustls TLS 1.3 (X25519MLKEM768 PQ + ACME TLS-ALPN-01) + EKM</text>
         <rect x="448" y="106" width="146" height="44" rx="7" fill="#0d242b" stroke="#34d399" stroke-width="1"/>
         <text x="521" y="125" text-anchor="middle" fill="#e6edf8" font-size="11">Demo HTML +</text>
         <text x="521" y="141" text-anchor="middle" fill="#e6edf8" font-size="11">/v1/chat/completions</text>

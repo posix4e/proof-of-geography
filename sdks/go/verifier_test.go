@@ -371,3 +371,133 @@ func TestV020ParityRustLeaseOverridesAndCountryExclusion(t *testing.T) {
 		t.Fatalf("expected uncommitted client_nonce_hex to fail closed")
 	}
 }
+
+func TestPostQuantumCryptoAgilityFailClosedAndHybridHook(t *testing.T) {
+	raw, err := os.ReadFile("../testdata/fixture.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fx sdkFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("unmarshal fixture: %v", err)
+	}
+	bundle, err := DecodeProofHeader(fx.HonestTokyoHeader)
+	if err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+
+	// 1. Classical bundle passes normally with PostQuantumVerified=false and fails when RequirePostQuantum=true.
+	clRep := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:  true,
+		MaxByzantine:      1,
+		MinAnchors:        5,
+		MinCloudProviders: 3,
+	}, fx.NowUnixS)
+	if !clRep.OverallValid || clRep.PostQuantumVerified {
+		t.Fatalf("expected classical bundle valid with PostQuantumVerified=false, got valid=%v pq=%v", clRep.OverallValid, clRep.PostQuantumVerified)
+	}
+	reqPqCl := VerifyProof(bundle, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:   true,
+		MaxByzantine:       1,
+		MinAnchors:         5,
+		MinCloudProviders:  3,
+		RequirePostQuantum: true,
+	}, fx.NowUnixS)
+	if reqPqCl.OverallValid || reqPqCl.PostQuantumVerified {
+		t.Fatalf("expected classical bundle rejected under RequirePostQuantum")
+	}
+
+	// 2. Unknown sig_alg / kem_alg fails closed!
+	badSig := bundle
+	badSig.Receipts = append([]AnchorReceipt(nil), bundle.Receipts...)
+	badSig.Receipts[0].SigAlg = "falcon-999"
+	repBadSig := VerifyProof(badSig, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:  true,
+		MaxByzantine:      0,
+		MinAnchors:        len(bundle.Receipts),
+		MinCloudProviders: 3,
+	}, fx.NowUnixS)
+	if repBadSig.OverallValid {
+		t.Fatalf("expected unknown sig_alg to fail closed")
+	}
+
+	badKem := bundle
+	badKem.Receipts = append([]AnchorReceipt(nil), bundle.Receipts...)
+	badKem.Receipts[0].KemAlg = "bike-l1"
+	repBadKem := VerifyProof(badKem, fx.Grid, VerificationPolicy{
+		AllowSoftwareDev:  true,
+		MaxByzantine:      0,
+		MinAnchors:        len(bundle.Receipts),
+		MinCloudProviders: 3,
+	}, fx.NowUnixS)
+	if repBadKem.OverallValid {
+		t.Fatalf("expected unknown kem_alg to fail closed")
+	}
+
+	// 3. Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with pluggable VerifyMlDsa65 callback!
+	pqGrid := fx.Grid
+	pqGrid.Anchors = append([]AnchorDescriptor(nil), fx.Grid.Anchors...)
+	for i := range pqGrid.Anchors {
+		pqGrid.Anchors[i].PqPublicKeyHex = strings.Repeat("ab", 1952)
+	}
+	pqBundle := bundle
+	pqBundle.Receipts = append([]AnchorReceipt(nil), bundle.Receipts...)
+	for i := range pqBundle.Receipts {
+		pqBundle.Receipts[i].SigAlg = SigAlgEd25519MlDsa65
+		pqBundle.Receipts[i].KemAlg = KemAlgX25519MlKem768
+		pqBundle.Receipts[i].AnchorPqSignatureHex = strings.Repeat("cd", 3309)
+	}
+
+	repNoHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
+		AllowSoftwareDev:   true,
+		MaxByzantine:       1,
+		MinAnchors:         5,
+		MinCloudProviders:  3,
+		RequirePostQuantum: true,
+	}, fx.NowUnixS)
+	if repNoHook.OverallValid {
+		t.Fatalf("expected hybrid receipt without VerifyMlDsa65 hook to fail under RequirePostQuantum")
+	}
+
+	hookCalls := 0
+	repWithHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
+		AllowSoftwareDev:   true,
+		MaxByzantine:       1,
+		MinAnchors:         5,
+		MinCloudProviders:  3,
+		RequirePostQuantum: true,
+		VerifyMlDsa65: func(pk string, msg []byte, sig string) bool {
+			hookCalls++
+			return len(pk) == 1952*2 && len(msg) == 32 && len(sig) == 3309*2
+		},
+	}, fx.NowUnixS)
+	if !repWithHook.OverallValid || !repWithHook.PostQuantumVerified || hookCalls != len(pqBundle.Receipts) {
+		t.Fatalf("expected hybrid PQ verification to pass, valid=%v pq=%v calls=%d failures=%v",
+			repWithHook.OverallValid, repWithHook.PostQuantumVerified, hookCalls, repWithHook.FailureReasons)
+	}
+
+	repBadHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
+		AllowSoftwareDev:   true,
+		MaxByzantine:       1,
+		MinAnchors:         5,
+		MinCloudProviders:  3,
+		RequirePostQuantum: true,
+		VerifyMlDsa65:      func(string, []byte, string) bool { return false },
+	}, fx.NowUnixS)
+	if repBadHook.OverallValid || repBadHook.PostQuantumVerified {
+		t.Fatalf("expected failing ML-DSA-65 verifier callback to reject bundle")
+	}
+
+	// 4. Lease rejects unknown sig_alg fail-closed!
+	badLease, err := DecodeLeaseHeader(fx.HonestTokyoLeaseHeader)
+	if err != nil {
+		t.Fatalf("decode lease: %v", err)
+	}
+	badLease.SigAlg = "sphincs-unknown"
+	if err := VerifyCoarseJurisdictionLease(badLease, fx.LeaseIssuerPKHex, LeaseVerificationOptions{
+		RequireHardwareAttested: false,
+		NowUnixS:                fx.NowUnixS + 10,
+	}); err == nil {
+		t.Fatalf("expected unknown lease sig_alg to fail closed")
+	}
+}

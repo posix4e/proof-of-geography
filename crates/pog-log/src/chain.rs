@@ -495,6 +495,7 @@ mod tests {
                 endpoint_udp: "127.0.0.1:7444".into(),
                 https_url: None,
                 public_key_hex: hex::encode(sk.verifying_key().to_bytes()),
+                pq_public_key_hex: None,
                 failure_domain: None,
                 asn: None,
                 diagnostic_only: false,
@@ -544,7 +545,10 @@ mod tests {
                     rtt_p50_us: rtt,
                     rtt_samples_us: vec![rtt],
                     measured_at_unix_s: ts,
+                    sig_alg: Default::default(),
+                    kem_alg: None,
                     anchor_signature_hex: String::new(),
+                    anchor_pq_signature_hex: None,
                 };
                 r.sign(sk);
                 r

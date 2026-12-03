@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Wire protocol, anti-cherry-picking multi-cloud committee selection, raw UDP BLAKE3-MAC distance bounding, Nitro vsock transport, and fail-closed proof bundles"
 
+[features]
+default = []
+pq-tls = ["dep:rustls"]
+
 [dependencies]
 pog-geo.workspace = true
 pog-tee.workspace = true
@@ -15,12 +19,15 @@ blake3.workspace = true
 sha2.workspace = true
 ed25519-dalek.workspace = true
 x25519-dalek.workspace = true
+fips203.workspace = true
+fips204.workspace = true
 rand.workspace = true
 hex.workspace = true
 base64.workspace = true
 chrono.workspace = true
 socket2.workspace = true
 libc.workspace = true
+rustls = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 vsock = "0.5"

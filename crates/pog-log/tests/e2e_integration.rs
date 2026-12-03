@@ -127,7 +127,10 @@ fn test_full_e2e_live_udp_header_and_transparency_log() {
             rtt_p50_us: samples[samples.len() / 2],
             rtt_samples_us: samples,
             measured_at_unix_s: now,
+            sig_alg: Default::default(),
+            kem_alg: None,
             anchor_signature_hex: String::new(),
+            anchor_pq_signature_hex: None,
         };
         receipt.sign(&keys[&anchor.anchor_id]);
         receipts.push(receipt);

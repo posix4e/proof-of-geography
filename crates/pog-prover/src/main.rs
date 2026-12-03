@@ -14,10 +14,11 @@ use pog_proto::{
     anchor_handshake_attestation_policy, bind_low_latency_udp, compute_epoch_challenge_v2,
     compute_gpu_execution_digest, compute_inference_output_hash, compute_inference_request_hash,
     encode_udp_punch, finish_phase1_client, respond_once_udp, select_committee,
-    start_phase1_client, verify_tls_cert_binding, AnchorDescriptor, AnchorGrid, AnchorReceipt,
-    CommitteeConfig, ConfidentialInferenceReceipt, GeoProofBundle, InferenceClaimType,
-    InferenceExecutionMode, Phase1ClientState, Phase1InitResponse, TlsSessionBinding,
-    CLAIM_MODE_PROVER_ONLY, HTTP_HEADER_POG_CLAIM_MODE, HTTP_HEADER_POG_PROOF, TLS_EXPORTER_LABEL,
+    start_phase1_client, start_phase1_client_v3, verify_tls_cert_binding, AnchorDescriptor,
+    AnchorGrid, AnchorReceipt, CommitteeConfig, ConfidentialInferenceReceipt, GeoProofBundle,
+    InferenceClaimType, InferenceExecutionMode, MlDsa65Keypair, Phase1ClientState,
+    Phase1InitResponse, TlsSessionBinding, CLAIM_MODE_PROVER_ONLY, HTTP_HEADER_POG_CLAIM_MODE,
+    HTTP_HEADER_POG_PROOF, TLS_EXPORTER_LABEL,
 };
 use pog_tee::{auto_detect_provider, GpuAttestationBinding, TeeProvider, WorkloadKeypair};
 use serde::Deserialize;
@@ -66,6 +67,9 @@ struct Args {
     local_gpu_runtime: bool,
     #[arg(long, default_value_t = false)]
     allow_dev_tee: bool,
+    /// Use Phase 1 v3 hybrid post-quantum handshake (`X25519+ML-KEM-768` + `Ed25519+ML-DSA-65`).
+    #[arg(long, default_value_t = false)]
+    pq: bool,
 }
 
 /// Strictly validates execution mode so a measured local-GPU runtime can NEVER be combined with
@@ -327,10 +331,12 @@ struct ProverState {
     required_radius_km: f64,
     rounds: u16,
     allow_dev_tee: bool,
+    use_pq: bool,
     log_url: Option<String>,
     upstream: Option<String>,
     execution_mode: InferenceExecutionMode,
     keypair: WorkloadKeypair,
+    pq_keypair: MlDsa65Keypair,
     tee_provider: Box<dyn TeeProvider>,
     latest_bundle: RwLock<Option<GeoProofBundle>>,
     chain_seq: RwLock<u64>,
@@ -374,10 +380,12 @@ async fn main() -> Result<()> {
         required_radius_km: args.required_radius_km,
         rounds: args.rounds,
         allow_dev_tee: args.allow_dev_tee,
+        use_pq: args.pq,
         log_url: args.log_url,
         upstream: args.upstream,
         execution_mode,
         keypair,
+        pq_keypair: MlDsa65Keypair::generate()?,
         tee_provider,
         latest_bundle: RwLock::new(None),
         chain_seq: RwLock::new(0),
@@ -551,16 +559,31 @@ async fn run_pog_round(
         let Ok(local_udp_port) = udp_sock.local_addr().map(|a| a.port()) else {
             continue;
         };
-        let Ok(client_state) = start_phase1_client(
-            &state.keypair,
-            prover_quote.clone(),
-            &epoch_challenge,
-            &anchor.anchor_id,
-            &anchor.public_key_hex,
-            anchor.tee_vendor,
-            local_udp_port,
-            state.rounds,
-        ) else {
+        let Ok(client_state) = (if state.use_pq {
+            start_phase1_client_v3(
+                &state.keypair,
+                &state.pq_keypair,
+                prover_quote.clone(),
+                &epoch_challenge,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                anchor.pq_public_key_hex.as_deref(),
+                anchor.tee_vendor,
+                local_udp_port,
+                state.rounds,
+            )
+        } else {
+            start_phase1_client(
+                &state.keypair,
+                prover_quote.clone(),
+                &epoch_challenge,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                anchor.tee_vendor,
+                local_udp_port,
+                state.rounds,
+            )
+        }) else {
             continue;
         };
         let allow_dev_anchors = state.allow_dev_tee;
@@ -702,7 +725,7 @@ async fn probe_single_anchor(
     )
     .await?;
     let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
-    receipt.verify(&anchor.public_key_hex)?;
+    receipt.verify_hybrid(&anchor.public_key_hex, anchor.pq_public_key_hex.as_deref())?;
     Ok(receipt)
 }
 
@@ -1079,10 +1102,12 @@ mod tests {
             required_radius_km: 350.0,
             rounds: 4,
             allow_dev_tee: true,
+            use_pq: false,
             log_url: None,
             upstream: Some("http://127.0.0.1:8000".into()),
             execution_mode: InferenceExecutionMode::ProxyForwarded,
             keypair: WorkloadKeypair::generate(),
+            pq_keypair: MlDsa65Keypair::generate().unwrap(),
             tee_provider: Box::new(SoftwareDevProvider::new("11".repeat(48))),
             latest_bundle: RwLock::new(None),
             chain_seq: RwLock::new(0),
@@ -1133,6 +1158,7 @@ mod tests {
                     endpoint_udp: "1.1.1.1:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk1.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -1151,6 +1177,7 @@ mod tests {
                     endpoint_udp: "2.2.2.2:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk2.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -1170,7 +1197,10 @@ mod tests {
                 rtt_p50_us: 1_500,
                 rtt_samples_us: vec![1_400, 1_500],
                 measured_at_unix_s: now,
+                sig_alg: Default::default(),
+                kem_alg: None,
                 anchor_signature_hex: String::new(),
+                anchor_pq_signature_hex: None,
             };
             r.sign(sk);
             r

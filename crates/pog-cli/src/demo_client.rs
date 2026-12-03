@@ -37,6 +37,7 @@ pub struct DemoClientArgs {
     pub expected_image_digest: Vec<String>,
     pub out_evidence: Option<PathBuf>,
     pub require_geo_quorum: bool,
+    pub require_pq_tls: bool,
 }
 
 pub struct VerifyLlmEvidenceArgs {
@@ -55,6 +56,7 @@ struct TlsExchangeResult {
     body: Vec<u8>,
     tls_exporter_ekm_hex: String,
     server_cert_sha256_hex: String,
+    tls_key_exchange_group: Option<String>,
 }
 
 fn parse_https_url(url: &str) -> Result<(String, u16, String)> {
@@ -130,6 +132,9 @@ async fn real_tls13_http_exchange(
         .peer_certificates()
         .ok_or_else(|| anyhow!("peer presented no TLS certificate"))?;
     let leaf_sha256_hex = hex::encode(Sha256::digest(peer_certs[0].as_ref()));
+    let tls_key_exchange_group = conn
+        .negotiated_key_exchange_group()
+        .map(|g| format!("{:?}", g.name()));
     let mut ekm = [0u8; 32];
     conn.export_keying_material(&mut ekm, TLS_EXPORTER_LABEL.as_bytes(), None)
         .map_err(|e| anyhow!("TLS 1.3 EKM export failed: {e}"))?;
@@ -195,11 +200,12 @@ async fn real_tls13_http_exchange(
         body: body_out,
         tls_exporter_ekm_hex: ekm_hex,
         server_cert_sha256_hex: leaf_sha256_hex,
+        tls_key_exchange_group,
     })
 }
 
 pub async fn run_demo_client(args: DemoClientArgs) -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    pog_proto::install_pq_tls_provider();
     let (host, port, _) = parse_https_url(&args.url)?;
     let grid = AnchorGrid::from_json_str(&std::fs::read_to_string(&args.grid_path)?)?;
 
@@ -304,17 +310,31 @@ pub async fn run_demo_client(args: DemoClientArgs) -> Result<()> {
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
+    let pq_tls_negotiated = infer
+        .tls_key_exchange_group
+        .as_deref()
+        .map(|g| g.contains("MLKEM"))
+        .unwrap_or(false);
     let output = serde_json::json!({
         "url": format!("https://{host}/v1/chat/completions"),
         "receipt_id": receipt_id,
         "model": PINNED_MODEL_ID,
         "completion_text": answer,
+        "client_tls_key_exchange_group": infer.tls_key_exchange_group,
+        "client_tls_post_quantum_hybrid": pq_tls_negotiated,
         "client_tls_exporter_ekm_hex": infer.tls_exporter_ekm_hex,
         "client_server_cert_sha256_hex": infer.server_cert_sha256_hex,
         "verification_report": report,
     });
     println!("{}", serde_json::to_string_pretty(&output)?);
 
+    if args.require_pq_tls && !pq_tls_negotiated {
+        eprintln!(
+            "FAIL-CLOSED: --require-pq-tls set, but negotiated TLS key exchange group was {:?}",
+            infer.tls_key_exchange_group
+        );
+        std::process::exit(3);
+    }
     if !report.inference_tee_verified {
         std::process::exit(1);
     }

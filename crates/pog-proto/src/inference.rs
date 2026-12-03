@@ -1164,6 +1164,7 @@ mod tests {
                     endpoint_udp: "1.1.1.1:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk1.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -1182,6 +1183,7 @@ mod tests {
                     endpoint_udp: "2.2.2.2:7444".into(),
                     https_url: None,
                     public_key_hex: hex::encode(sk2.verifying_key().to_bytes()),
+                    pq_public_key_hex: None,
                     failure_domain: None,
                     asn: None,
                     diagnostic_only: false,
@@ -1202,7 +1204,10 @@ mod tests {
                 rtt_p50_us: 1_600,
                 rtt_samples_us: vec![1_500, 1_600],
                 measured_at_unix_s: now,
+                sig_alg: Default::default(),
+                kem_alg: None,
                 anchor_signature_hex: String::new(),
+                anchor_pq_signature_hex: None,
             };
             r.sign(sk);
             r

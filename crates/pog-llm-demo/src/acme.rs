@@ -522,7 +522,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "hits live Let's Encrypt staging directory over the network"]
     async fn test_acme_staging_handshake_directory_nonce_account_order() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        pog_proto::install_pq_tls_provider();
         let (st, _, body) = https_request("GET", LETS_ENCRYPT_STAGING_DIRECTORY, None, &[])
             .await
             .expect("GET LE staging directory");
