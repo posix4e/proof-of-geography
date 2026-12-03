@@ -756,7 +756,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
                     for reg, pinned_pk in trusted_raw
                 ]
                 raw_subs = evidence.get("federated_pog_submissions") or []
-                bound_subs: List[Dict[str, Any]] = []
+                bound_subs: List[Tuple[str, Dict[str, Any]]] = []
                 for sub in raw_subs:
                     s_net = str(sub.get("network_id") or "")
                     s_bundle = sub.get("bundle") or {}
@@ -767,7 +767,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
                     elif not r_epoch or s_ep != r_epoch:
                         geo_failures.append(f"federated submission {s_net!r} epoch mismatch")
                     else:
-                        bound_subs.append(sub)
+                        bound_subs.append((s_net, s_bundle))
                 fed_pol = VerificationPolicy(
                     allow_software_dev=self.allow_dev_tee_local_test,
                     max_byzantine=1,
@@ -794,7 +794,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
                         if proven_vac_km is None
                         else min(proven_vac_km, fed_rep.consensus_tier1a_vacuum_km)
                     )
-                if require_fed and (not fed_rep.overall_valid or fed_rep.valid_independent_networks < req_nets):
+                if (require_fed or trusted_raw) and (not fed_rep.overall_valid or fed_rep.valid_independent_networks < req_nets):
                     geo_verified = False
                     geo_status = "insufficient_production_hardware_anchors"
                     geo_failures.extend(fed_rep.failure_reasons)

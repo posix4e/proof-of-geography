@@ -351,7 +351,7 @@
 
       <div class="code-block-card">
         <div class="code-block-head">
-          <span>1. Verify Live Paris Verified LLM Over Tri-Cloud Hardware Quorum</span>
+          <span>1. Verify Live Paris Verified LLM Over Hybrid PQ TLS + Tri-Cloud ML-DSA-65 Quorum</span>
           <button class="copy-btn" data-copy="cmd-llm" type="button">Copy</button>
         </div>
         <pre id="cmd-llm">git clone https://github.com/jperla/proof-of-geography
@@ -359,19 +359,22 @@ cd proof-of-geography
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:f6daa52741538cd37213ba4a0a3f66a32b0afc27c58c857ca1c39b7a64017cb5 \
+  --expected-image-digest sha256:d50943aa27bea80efda4d3ac930f5dd74d3a8add4f35da80629610b6a8a04ed5 \
   --require-geo-quorum \
-  --require-pq-tls</pre>
+  --require-pq-tls \
+  --require-pq</pre>
       </div>
 
       <div class="code-block-card">
         <div class="code-block-head">
-          <span>2. Audit Live 52-Node Hardware Constellation (Fail-Closed)</span>
+          <span>2. Audit Live 52-Node v0.3.0 Hybrid PQ Hardware Constellation (Fail-Closed)</span>
           <button class="copy-btn" data-copy="cmd-cli" type="button">Copy</button>
         </div>
         <pre id="cmd-cli">cargo run --release --bin pog-cli -- network audit-live \
   --registry config/signed_public_network.json \
-  --pinned-root-pk fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1</pre>
+  --pinned-root-pk fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1 \
+  --require-fresh-attest \
+  --require-pq</pre>
       </div>
 
       <div class="code-block-card">

@@ -11,7 +11,12 @@
       "signed_registry_url": "https://proofofgeography.com/.well-known/pog-network.json",
       "unsigned_registry_url": "https://proofofgeography.com/.well-known/pog-registry",
       "pinned_root_public_key_hex": "fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1",
-      "protocol_version": 2,
+      "pinned_root_pq_public_key_sha256_hex": "1db6582bd599375d2e15eccdf81e4b654960aaf826b47e023aaf5f9ef0e100b0",
+      "sig_alg": "ed25519+ml-dsa-65",
+      "post_quantum_hybrid": true,
+      "release_version": "v0.3.0",
+      "protocol_version": 3,
+      "supported_protocol_versions": [2, 3],
       "anchor_count": 52,
       "clouds": ["aws", "azure", "gcp"]
     },

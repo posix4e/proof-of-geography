@@ -12,10 +12,11 @@
 - Signed Registry (`SignedNetworkRegistry`): https://proofofgeography.com/.well-known/pog-network.json
 - Unsigned Registry JSON: https://proofofgeography.com/.well-known/pog-registry
 - Pinned Ed25519 Root Public Key: `fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1`
+- Pinned FIPS 204 ML-DSA-65 Root Public Key SHA-256: `1db6582bd599375d2e15eccdf81e4b654960aaf826b47e023aaf5f9ef0e100b0` (full 1,952-byte key in `/.well-known/pog-network.json` `root_pq_public_key_hex`; hybrid `sig_alg: "ed25519+ml-dsa-65"`)
 - Fleet: 52 Hardware TEEs across 6 continents & 28 countries (32 AWS Nitro Enclaves + 10 GCP [5 Intel TDX + 5 AMD SEV-SNP] + 10 zero-SSH Azure CVM AMD SEV-SNP; 42 direct HTTPS + 10 UDP/TCP Azure CVMs)
-- Protocol & Attestation: `v0.2.0` mutually authenticated Phase 1 v2 (`POG-PHASE1-V2`), strict production policy (`0` `SoftwareDev` anchors, rejects `SoftwareDev` provers), live `/attest?nonce=<64-hex>` across all 52 anchors, `52/52` pass offline vendor-root verification and `pog-cli network audit-live`.
+- Protocol & Attestation: `v0.3.0` dual-stack mutually authenticated Phase 1 v2 (`POG-PHASE1-V2`) & hybrid post-quantum Phase 1 v3 (`POG-PHASE1-V3`: `X25519+ML-KEM-768` FIPS 203 + `Ed25519+ML-DSA-65` FIPS 204), strict production policy (`0` `SoftwareDev` anchors, rejects `SoftwareDev` provers), live `/attest?nonce=<64-hex>` with dual Ed25519 + ML-DSA-65 proof-of-possession across all 52 anchors, `52/52` pass offline vendor-root verification and `pog-cli network audit-live --require-fresh-attest --require-pq`.
 - Technical Paper (PDF): https://proofofgeography.com/paper.pdf
-- Live Verified LLM Demo (Intel TDX Confidential Space in Paris + tri-cloud hardware PoG quorum): https://llm.proofofgeography.com/
+- Live Verified LLM Demo (Intel TDX Confidential Space in Paris + hybrid PQ TLS 1.3 `X25519MLKEM768` + 16/16 tri-cloud Phase 1 v3 ML-DSA-65 hardware PoG quorum + baked multi-operator federation): https://llm.proofofgeography.com/
 
 ### 2. Independent 2nd Constellation — `pog.easyenclave.com` (Operator: EasyEnclave / `posix4e`)
 - Website: https://pog.easyenclave.com/
