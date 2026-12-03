@@ -39,14 +39,16 @@ cd proof-of-geography
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:9a16e1dfcc38a7dd7b0d2acd6f7528c92eca5897f5e681a731005d271e8e38ca \
-  --require-geo-quorum
+  --expected-image-digest sha256:f6daa52741538cd37213ba4a0a3f66a32b0afc27c58c857ca1c39b7a64017cb5 \
+  --require-geo-quorum \
+  --require-pq-tls
 ```
 
-Real live output (`EXIT 0`, `v0.2.0` `POG-PHASE1-V2`):
+Real live output (`EXIT 0`, hybrid PQ TLS 1.3 `X25519MLKEM768` + `POG-PHASE1-V2`):
+* `client_tls_key_exchange_group: "X25519MLKEM768"` (`client_tls_post_quantum_hybrid: true`)
 * `inference_tee_verified: true` · `tls_channel_binding_verified: true` · `geographic_proof_verified: true` (`verified_production_hardware_quorum`)
-* **`16/16` hardware TEE receipts across all 3 clouds and 10 countries** (`8` AWS Nitro incl. Paris `2.31 ms` + `5` Azure CVM + `3` GCP HW TEE)
-* Paris $f=1$ Byzantine bounds: **Calibrated 386.0 km** · **Fiber 865.0 km** · **Vacuum $c_0$ 1,509.8 km**
+* **`16/16` hardware TEE receipts across all 3 clouds and 11 countries** (`7` AWS Nitro incl. Paris `2.98 ms` + `5` Azure CVM + `4` GCP HW TEE)
+* Paris $f=1$ Byzantine bounds: **Calibrated 191.0 km** · **Fiber 867.8 km** · **Vacuum $c_0$ 1,509.1 km**
 
 ### 2. Probe Your Machine Against the Live 52-Node Hardware Constellation
 1. **In your browser (zero install):** Open **[https://proofofgeography.com](https://proofofgeography.com)** and click **⚡ Locate Me Live** (or **🕵️ Try to Spoof** / **🔐 Verify**).
@@ -272,12 +274,13 @@ cargo run --release --bin pog-cli -- export-sdk-fixture
 (cd sdks/python && PYTHONPATH=. python3 -m unittest discover -v tests)
 node --test web/test_geo.mjs
 
-# 2. Verify the live Paris Confidential Space LLM over tri-cloud hardware quorum
+# 2. Verify the live Paris Confidential Space LLM over hybrid PQ TLS 1.3 + tri-cloud hardware quorum
 cargo run --release --bin pog-cli -- demo-client https://llm.proofofgeography.com \
   --prompt "Where are you physically located?" \
   --grid config/public_anchors.json \
-  --expected-image-digest sha256:9a16e1dfcc38a7dd7b0d2acd6f7528c92eca5897f5e681a731005d271e8e38ca \
-  --require-geo-quorum
+  --expected-image-digest sha256:f6daa52741538cd37213ba4a0a3f66a32b0afc27c58c857ca1c39b7a64017cb5 \
+  --require-geo-quorum \
+  --require-pq-tls
 
 # 3. Run the 8-scenario red-team simulation & border-city / anti-smuggling GDOP audits
 cargo run --release --bin pog-cli -- simulate
