@@ -21,6 +21,9 @@ use crate::bundle::{
     verify_proof_bundle, GeoProofBundle, ProofVerificationReport, VerificationPolicy,
 };
 use crate::committee::AnchorGrid;
+use crate::federation::{
+    verify_federated_proof, FederatedVerificationReport, NetworkProofSubmission, TrustedNetwork,
+};
 use crate::inference::{verify_tls_cert_binding, TlsSessionBinding, TLS_EXPORTER_LABEL};
 use crate::wire::ProtoError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
@@ -308,6 +311,10 @@ pub struct ConfidentialCpuEvidenceBundle {
     pub hardware_quote: TeeAttestationQuote,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pog_proof_bundle: Option<GeoProofBundle>,
+    /// Optional multi-operator federated proof submissions (e.g. `proofofgeography.com` +
+    /// `pog.easyenclave.com`) all bound to this enclave's `prover_pk_hex` & `pog_epoch_challenge_hex`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub federated_pog_submissions: Vec<NetworkProofSubmission>,
     #[serde(default)]
     pub diagnostic_anchor_rtts: Vec<DiagnosticAnchorObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +327,13 @@ pub struct ConfidentialCpuEvidenceBundle {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuInferenceVerificationPolicy {
     pub geo_policy: VerificationPolicy,
+    /// Optional trusted independent operator networks for multi-operator federated quorum checks.
+    #[serde(default)]
+    pub trusted_networks: Vec<TrustedNetwork>,
+    /// Minimum independent operator networks required when federated verification is enabled
+    /// (0 or 1 = single-grid default; >= 2 requires multi-operator consensus across distinct root keys).
+    #[serde(default)]
+    pub min_independent_networks: usize,
     /// Expected pinned container digest(s) (`sha256:...`). Non-empty in production!
     #[serde(default)]
     pub allowed_container_digests: Vec<String>,
@@ -351,6 +365,8 @@ impl CpuInferenceVerificationPolicy {
                 tee_policy,
                 ..Default::default()
             },
+            trusted_networks: Vec::new(),
+            min_independent_networks: 0,
             allowed_container_digests,
             expected_oidc_audience: LLM_DEMO_DEFAULT_AUDIENCE.into(),
             expected_model_id: PINNED_MODEL_ID.into(),
@@ -381,6 +397,13 @@ pub struct CpuInferenceVerificationReport {
     pub tls_channel_binding_verified: bool,
     pub request_output_commitments_verified: bool,
     pub model_runtime_pinned_verified: bool,
+    /// True when every verified receipt in the primary PoG quorum used hybrid post-quantum
+    /// Phase 1 v3 (`X25519+ML-KEM-768` + `Ed25519+ML-DSA-65`).
+    pub post_quantum_receipts_verified: bool,
+    /// Number of independent operator constellations verified against pinned root keys
+    /// (e.g., 2 when BOTH `proofofgeography.com` and `pog.easyenclave.com` verify!).
+    pub verified_independent_networks: usize,
+    pub distinct_operators_verified: Vec<String>,
     pub prover_pk_hex: String,
     pub verified_container_digest: Option<String>,
     /// GCP cloud-attested VM zone from `submods.gce.zone` (cloud metadata ONLY — NOT speed-of-light geographic proof!).
@@ -389,6 +412,8 @@ pub struct CpuInferenceVerificationReport {
     pub inference_failure_reasons: Vec<String>,
     pub geographic_failure_reasons: Vec<String>,
     pub geo_report: Option<ProofVerificationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub federated_report: Option<FederatedVerificationReport>,
     pub diagnostic_anchor_count: usize,
     pub verification_notes: Vec<String>,
 }
@@ -757,6 +782,10 @@ pub fn verify_cpu_inference_evidence(
     let mut geographic_proof_status = GeographicProofStatus::UnverifiedOrMissingEvidence;
     let mut geo_report: Option<ProofVerificationReport> = None;
     let mut proven_vacuum_max_radius_km: Option<f64> = None;
+    let mut post_quantum_receipts_verified = false;
+    let mut verified_independent_networks: usize = 0;
+    let mut distinct_operators_verified: Vec<String> = Vec::new();
+    let mut federated_report: Option<FederatedVerificationReport> = None;
 
     match (receipt.pog_bundle_hash_hex.as_deref(), evidence.pog_proof_bundle.as_ref()) {
         (Some(signed_hash), Some(bundle)) => {
@@ -790,12 +819,14 @@ pub fn verify_cpu_inference_evidence(
                 } else {
                     match verify_proof_bundle(bundle, grid, &policy.geo_policy, now_unix_s) {
                         Ok(rep) => {
+                            post_quantum_receipts_verified = rep.post_quantum_verified;
                             if rep.overall_valid && rep.hardware_attested {
                                 geographic_proof_verified = true;
                                 geographic_proof_status =
                                     GeographicProofStatus::VerifiedProductionHardwareQuorum;
                                 proven_vacuum_max_radius_km =
                                     rep.tier1a_vacuum.as_ref().map(|c| c.proven_max_radius_km);
+                                verified_independent_networks = 1;
                             } else {
                                 geographic_proof_status =
                                     GeographicProofStatus::InsufficientProductionHardwareAnchors;
@@ -835,6 +866,94 @@ pub fn verify_cpu_inference_evidence(
         }
     }
 
+    // 7B. Optional multi-operator federated quorum verification across independent constellations
+    //     (e.g. `proofofgeography.com` + `pog.easyenclave.com`), each bound to THIS enclave's key & epoch!
+    let require_fed = policy.min_independent_networks >= 2;
+    if !policy.trusted_networks.is_empty() || require_fed {
+        let req_nets = policy.min_independent_networks.max(1);
+        let mut bound_subs = Vec::new();
+        for sub in &evidence.federated_pog_submissions {
+            let pk_matches = sub
+                .bundle
+                .prover_quote
+                .public_key_hex
+                .eq_ignore_ascii_case(&receipt.prover_pk_hex);
+            let epoch_matches = match receipt.pog_epoch_challenge_hex.as_deref() {
+                Some(r_ep) => sub.bundle.epoch_challenge_hex.eq_ignore_ascii_case(r_ep),
+                None => false,
+            };
+            let self_anchored = policy
+                .trusted_networks
+                .iter()
+                .find(|n| n.network_id == sub.network_id)
+                .map(|net| {
+                    sub.bundle.receipts.iter().any(|r| {
+                        net.signed_registry
+                            .grid
+                            .by_id(&r.anchor_id)
+                            .map(|a| a.public_key_hex.eq_ignore_ascii_case(&receipt.prover_pk_hex))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if !pk_matches {
+                geo_failures.push(format!(
+                    "federated submission `{}` prover public key mismatch (split-TEE rejected)",
+                    sub.network_id
+                ));
+            } else if !epoch_matches {
+                geo_failures.push(format!(
+                    "federated submission `{}` epoch_challenge_hex does not match signed receipt commitment",
+                    sub.network_id
+                ));
+            } else if self_anchored {
+                geo_failures.push(format!(
+                    "federated submission `{}` attempted self-anchoring (rejected)",
+                    sub.network_id
+                ));
+            } else {
+                bound_subs.push(sub.clone());
+            }
+        }
+        // Partner constellations may still be rolling out PQ while primary enforces PQ;
+        // primary PQ requirement is already strictly enforced in step 7 above!
+        let mut fed_geo_policy = policy.geo_policy.clone();
+        fed_geo_policy.require_post_quantum = false;
+        let fed_rep = verify_federated_proof(
+            &bound_subs,
+            &policy.trusted_networks,
+            &fed_geo_policy,
+            req_nets,
+            now_unix_s,
+        );
+        verified_independent_networks = fed_rep.valid_independent_networks;
+        distinct_operators_verified = fed_rep.distinct_operators_verified.clone();
+        if let Some(c_vac) = fed_rep.consensus_tier1a_vacuum_km {
+            proven_vacuum_max_radius_km = Some(
+                proven_vacuum_max_radius_km.map_or(c_vac, |prev| prev.min(c_vac)),
+            );
+        }
+        if require_fed && (!fed_rep.overall_valid || fed_rep.valid_independent_networks < req_nets) {
+            geographic_proof_verified = false;
+            geographic_proof_status = GeographicProofStatus::InsufficientProductionHardwareAnchors;
+            for r in &fed_rep.failure_reasons {
+                geo_failures.push(r.clone());
+            }
+            for pn in &fed_rep.per_network {
+                if !pn.proof_valid {
+                    if let Some(ref e) = pn.error {
+                        geo_failures.push(format!("federated network `{}`: {e}", pn.network_id));
+                    } else if let Some(ref rep) = pn.report {
+                        for fr in &rep.failure_reasons {
+                            geo_failures.push(format!("federated network `{}`: {fr}", pn.network_id));
+                        }
+                    }
+                }
+            }
+        }
+        federated_report = Some(fed_rep);
+    }
+
     if let Some(ref z) = gcp_cloud_metadata_zone {
         notes.push(format!(
             "GCP CLOUD METADATA (NOT SPEED-OF-LIGHT PROOF): Confidential Space OIDC JWT reports submods.gce.zone={z:?}; independent physical geography requires verified multi-cloud hardware TEE anchors."
@@ -858,6 +977,9 @@ pub fn verify_cpu_inference_evidence(
         tls_channel_binding_verified: tls_ok,
         request_output_commitments_verified: commitments_ok,
         model_runtime_pinned_verified: model_ok,
+        post_quantum_receipts_verified,
+        verified_independent_networks,
+        distinct_operators_verified,
         prover_pk_hex: receipt.prover_pk_hex.clone(),
         verified_container_digest,
         gcp_cloud_metadata_zone,
@@ -865,6 +987,7 @@ pub fn verify_cpu_inference_evidence(
         inference_failure_reasons: inf_failures,
         geographic_failure_reasons: geo_failures,
         geo_report,
+        federated_report,
         diagnostic_anchor_count: evidence.diagnostic_anchor_rtts.len(),
         verification_notes: notes,
     })
@@ -1055,6 +1178,7 @@ mod tests {
             receipt: receipt.clone(),
             hardware_quote: hw_quote.clone(),
             pog_proof_bundle: None,
+            federated_pog_submissions: Vec::new(),
             diagnostic_anchor_rtts: vec![DiagnosticAnchorObservation {
                 anchor_id: "fra-gcp".into(),
                 cloud_provider: "gcp".into(),
@@ -1219,5 +1343,230 @@ mod tests {
                 .any(|n| n.contains("SoftwareDev")),
             "must not emit SoftwareDev diagnostic note when diagnostic_anchor_rtts is empty"
         );
+    }
+
+    #[test]
+    fn test_cpu_inference_two_operator_federated_quorum_and_pq_receipts() {
+        use crate::federation::SignedNetworkRegistry;
+        use crate::pq::{KemAlgorithm, MlDsa65Keypair};
+
+        let now = 1_760_000_000u64;
+        let digest_hex = "ab".repeat(32);
+        let pinned_digest = format!("sha256:{digest_hex}");
+        let kp = WorkloadKeypair::generate();
+        let epoch_hex = "cd".repeat(32);
+        let (jwks_json, jwt) =
+            make_test_google_jwks_and_jwt(&kp.public_key_hex(), &epoch_hex, &pinned_digest, now);
+        let hw_quote = TeeAttestationQuote {
+            vendor: TeeVendor::IntelTdx,
+            public_key_hex: kp.public_key_hex(),
+            workload_measurement_hex: digest_hex.clone(),
+            report_data_hex: hex::encode(pog_tee::compute_report_data(
+                &kp.public_key_bytes(),
+                &hex::decode(&epoch_hex).unwrap(),
+                None,
+            )),
+            nonce_hex: epoch_hex.clone(),
+            migration_disabled: true,
+            debug_disabled: true,
+            secure_tsc_enabled: true,
+            gpu_binding: None,
+            raw_quote_b64: B64_STD.encode(jwt.as_bytes()),
+            vendor_cert_chain_pem: Vec::new(),
+            workload_attestation: Some(WorkloadAttestation::GcpConfidentialSpaceOidc {
+                jwt,
+                audience: LLM_DEMO_DEFAULT_AUDIENCE.into(),
+                image_digest: pinned_digest.clone(),
+                hwmodel: "GCP_INTEL_TDX".into(),
+                swname: "CONFIDENTIAL_SPACE".into(),
+                raw_tdx_quote_b64: None,
+            }),
+            generated_at_unix_s: now,
+        };
+        let salt_hex = "33".repeat(32);
+        let ekm_hex = "44".repeat(32);
+        let cert_sha = "55".repeat(32);
+        let raw_req = r#"{"model":"qwen2.5-0.5b-instruct-q4_k_m","messages":[{"role":"user","content":"hi"}]}"#;
+        let raw_resp = r#"{"id":"chatcmpl-fed","choices":[{"message":{"role":"assistant","content":"hello"}}]}"#;
+        let req_c = compute_blinded_request_commitment(&salt_hex, &epoch_hex, PINNED_MODEL_ID, raw_req.as_bytes());
+        let out_c = compute_blinded_output_commitment(&salt_hex, &req_c, raw_resp.as_bytes());
+
+        // Helper to mint a 4-anchor 2-cloud constellation around Paris (net1 = hybrid PQ, net2 = classical).
+        let build_net = |net_id: &str, op: &str, prefix: &str, pq: bool| -> (TrustedNetwork, GeoProofBundle) {
+            let root_ed = SigningKey::generate(&mut OsRng);
+            let root_pq = MlDsa65Keypair::generate().unwrap();
+            let specs = [
+                ("par-aws", "aws", "eu-west-3", "FR", 48.8566, 2.3522, 3_000u64),
+                ("lon-gcp", "gcp", "europe-west2", "GB", 51.5074, -0.1278, 7_500u64),
+                ("fra-az", "azure", "germanywestcentral", "DE", 50.1109, 8.6821, 9_000u64),
+                ("ams-gcp", "gcp", "europe-west4", "NL", 52.3676, 4.9041, 8_500u64),
+            ];
+            let mut anchors = Vec::new();
+            let mut receipts = Vec::new();
+            for (suffix, cloud, region, cc, lat, lon, rtt) in specs {
+                let a_ed = SigningKey::generate(&mut OsRng);
+                let a_pq = MlDsa65Keypair::generate().unwrap();
+                let aid = format!("{prefix}-{suffix}");
+                anchors.push(AnchorDescriptor {
+                    anchor_id: aid.clone(),
+                    cloud_provider: cloud.into(),
+                    region: region.into(),
+                    city: suffix.into(),
+                    country_code: Some(cc.into()),
+                    tee_vendor: TeeVendor::AwsNitro,
+                    instance_type: "c6g.large".into(),
+                    location: LatLon::new(lat, lon),
+                    endpoint_tcp: "203.0.113.10:7443".into(),
+                    endpoint_udp: "203.0.113.10:7444".into(),
+                    https_url: None,
+                    public_key_hex: hex::encode(a_ed.verifying_key().to_bytes()),
+                    pq_public_key_hex: if pq { Some(a_pq.public_key_hex()) } else { None },
+                    failure_domain: None,
+                    asn: None,
+                    diagnostic_only: false,
+                    coordinate_basis: None,
+                });
+                let mut r = AnchorReceipt {
+                    anchor_id: aid,
+                    cloud_provider: cloud.into(),
+                    prover_pk_hex: kp.public_key_hex(),
+                    workload_measurement_hex: digest_hex.clone(),
+                    epoch_challenge_hex: epoch_hex.clone(),
+                    prover_observed_ip: "34.1.13.45".into(),
+                    rtt_min_us: rtt,
+                    rtt_p50_us: rtt + 200,
+                    rtt_samples_us: vec![rtt, rtt + 200],
+                    measured_at_unix_s: now,
+                    sig_alg: Default::default(),
+                    kem_alg: None,
+                    anchor_signature_hex: String::new(),
+                    anchor_pq_signature_hex: None,
+                };
+                if pq {
+                    r.sign_hybrid(&a_ed, &a_pq, KemAlgorithm::X25519MlKem768).unwrap();
+                } else {
+                    r.sign(&a_ed);
+                }
+                receipts.push(r);
+            }
+            let grid = AnchorGrid {
+                version: "2.0.0".into(),
+                grid_name: net_id.into(),
+                description: "test".into(),
+                anchors,
+            };
+            let reg = if pq {
+                SignedNetworkRegistry::sign_new_hybrid(net_id, op, grid, now, 86_400, &root_ed, &root_pq).unwrap()
+            } else {
+                SignedNetworkRegistry::sign_new(net_id, op, grid, now, 86_400, &root_ed)
+            };
+            let trusted = TrustedNetwork {
+                network_id: net_id.into(),
+                pinned_root_public_key_hex: hex::encode(root_ed.verifying_key().to_bytes()),
+                pinned_root_pq_public_key_hex: if pq { Some(root_pq.public_key_hex()) } else { None },
+                signed_registry: reg,
+            };
+            let bundle = GeoProofBundle {
+                version: 1,
+                epoch_challenge_hex: epoch_hex.clone(),
+                client_nonce_hex: None,
+                target_location: LatLon::new(48.8566, 2.3522),
+                required_radius_km: 2_500.0,
+                prover_quote: hw_quote.clone(),
+                receipts,
+                calibrated_velocity_km_per_s: Some(145_000.0),
+                prev_chain_hash_hex: None,
+                chain_seq: 1,
+                created_at_unix_s: now,
+            };
+            (trusted, bundle)
+        };
+
+        let (net1, b1) = build_net("proofofgeography.com", "jperla", "pog", true);
+        let (net2, b2) = build_net("pog.easyenclave.com", "posix4e", "ee", false);
+
+        let mut receipt = ConfidentialCpuInferenceReceipt {
+            version: 1,
+            receipt_id: "pog-fed-01".into(),
+            claim_type: CLAIM_MODE_CONFIDENTIAL_CPU_TEE_INFERENCE.into(),
+            client_nonce_hex: epoch_hex.clone(),
+            client_nonce_supplied_by_caller: true,
+            request_commitment_hex: req_c,
+            output_commitment_hex: out_c,
+            response_http_status: 200,
+            model_runtime: ModelRuntimeIdentity::pinned_qwen25_05b("fed-sha"),
+            prover_pk_hex: kp.public_key_hex(),
+            workload_measurement_hex: digest_hex,
+            tls_session_binding: Some(TlsSessionBinding {
+                tls_protocol_version: "TLSv1.3".into(),
+                exporter_label: TLS_EXPORTER_LABEL.into(),
+                tls_exporter_ekm_hex: ekm_hex.clone(),
+                server_cert_sha256_hex: cert_sha.clone(),
+                cert_prover_binding_sig_hex: sign_tls_cert_binding(&kp, &cert_sha),
+                terminated_in_attested_runtime: true,
+                tls_connection_request_seq: 1,
+            }),
+            hardware_attestation_digest_hex: compute_hardware_quote_digest(&hw_quote),
+            pog_bundle_hash_hex: Some(b1.record_hash_hex()),
+            pog_epoch_challenge_hex: Some(epoch_hex.clone()),
+            execution_started_at_unix_s: now,
+            execution_completed_at_unix_s: now + 1,
+            prover_signature_hex: String::new(),
+        };
+        receipt.sign(&kp);
+
+        let evidence = ConfidentialCpuEvidenceBundle {
+            version: 1,
+            receipt,
+            hardware_quote: hw_quote,
+            pog_proof_bundle: Some(b1.clone()),
+            federated_pog_submissions: vec![
+                NetworkProofSubmission { network_id: "proofofgeography.com".into(), bundle: b1 },
+                NetworkProofSubmission { network_id: "pog.easyenclave.com".into(), bundle: b2 },
+            ],
+            diagnostic_anchor_rtts: Vec::new(),
+            google_jwks_json: Some(jwks_json.clone()),
+            client_observed: None,
+        };
+        let observed = ClientObservedEvidence {
+            endpoint_url: "https://llm.proofofgeography.com/v1/chat/completions".into(),
+            client_nonce_hex: epoch_hex,
+            commitment_salt_hex: salt_hex,
+            tls_exporter_ekm_hex: ekm_hex,
+            server_cert_sha256_hex: cert_sha,
+            expected_tls_connection_request_seq: Some(1),
+            raw_request_body: raw_req.into(),
+            raw_response_body: raw_resp.into(),
+            observed_at_unix_s: now + 2,
+        };
+
+        let mut pol = CpuInferenceVerificationPolicy::production(vec![pinned_digest], jwks_json);
+        pol.geo_policy.min_anchors = 4;
+        pol.geo_policy.min_cloud_providers = 2;
+        pol.geo_policy.require_post_quantum = true;
+        pol.trusted_networks = vec![net1.clone(), net2];
+        pol.min_independent_networks = 2;
+
+        // 1. Positive: 2 independent operators + primary hybrid PQ receipts ALL pass!
+        let rep = verify_cpu_inference_evidence(&evidence, &observed, &net1.signed_registry.grid, &pol, now + 5).unwrap();
+        assert!(rep.inference_tee_verified, "inf failures: {:?}", rep.inference_failure_reasons);
+        assert!(rep.geographic_proof_verified, "geo failures: {:?}", rep.geographic_failure_reasons);
+        assert!(rep.post_quantum_receipts_verified);
+        assert_eq!(rep.verified_independent_networks, 2);
+        assert_eq!(rep.distinct_operators_verified, vec!["jperla", "posix4e"]);
+
+        // 2. Negative: Dropping 2nd operator submission fails closed under min_independent_networks=2!
+        let mut single_ev = evidence.clone();
+        single_ev.federated_pog_submissions.truncate(1);
+        let rep_single = verify_cpu_inference_evidence(&single_ev, &observed, &net1.signed_registry.grid, &pol, now + 5).unwrap();
+        assert!(!rep_single.geographic_proof_verified);
+        assert_eq!(rep_single.verified_independent_networks, 1);
+
+        // 3. Negative: Split-TEE prover key mismatch on 2nd operator submission is rejected!
+        let mut split_ev = evidence;
+        split_ev.federated_pog_submissions[1].bundle.prover_quote.public_key_hex = "99".repeat(32);
+        let rep_split = verify_cpu_inference_evidence(&split_ev, &observed, &net1.signed_registry.grid, &pol, now + 5).unwrap();
+        assert!(!rep_split.geographic_proof_verified);
+        assert!(rep_split.geographic_failure_reasons.iter().any(|r| r.contains("split-TEE")));
     }
 }

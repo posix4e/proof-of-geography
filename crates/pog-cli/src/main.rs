@@ -15,13 +15,13 @@ use pog_proto::{
     anchor_handshake_attestation_policy, bind_low_latency_udp, compute_challenge_mac,
     compute_epoch_challenge_v2, encode_udp_punch, finish_phase1_client,
     issue_coarse_jurisdiction_lease, respond_once_udp, select_committee, start_phase1_client,
-    start_phase1_client_v3, verify_anchor_fresh_attestation, verify_anchor_info_identity,
-    verify_inference_location_claim, verify_proof_bundle, AnchorDescriptor, AnchorEndorsement,
-    AnchorFreshAttestResponse, AnchorGrid, AnchorLiveInfo, AnchorReceipt, ChipRegistry,
-    CoarseJurisdictionLease, CommitteeConfig, ConfidentialInferenceReceipt,
-    ExpectedInferenceRequest, GeoProofBundle, InferenceVerificationPolicy, MlDsa65Keypair,
-    Phase1ClientState, Phase1InitResponse, RegisteredChipPolicy, SignedNetworkRegistry,
-    VerificationPolicy, HTTP_HEADER_POG_LEASE,
+    start_phase1_client_v3, verify_anchor_fresh_attestation_with_pq,
+    verify_anchor_info_identity_with_pq, verify_inference_location_claim, verify_proof_bundle,
+    AnchorDescriptor, AnchorEndorsement, AnchorFreshAttestResponse, AnchorGrid, AnchorLiveInfo,
+    AnchorReceipt, ChipRegistry, CoarseJurisdictionLease, CommitteeConfig,
+    ConfidentialInferenceReceipt, ExpectedInferenceRequest, GeoProofBundle,
+    InferenceVerificationPolicy, MlDsa65Keypair, Phase1ClientState, Phase1InitResponse,
+    RegisteredChipPolicy, SignedNetworkRegistry, VerificationPolicy, HTTP_HEADER_POG_LEASE,
 };
 use pog_tee::{
     auto_detect_provider, compute_gpu_puf_challenge_seed, verify_gpu_physical_fingerprint,
@@ -283,6 +283,12 @@ enum Commands {
         temperature: f64,
         #[arg(long, default_value = "config/public_anchors.json")]
         grid: PathBuf,
+        /// Repeatable `<SIGNED_REGISTRY_JSON>:<PINNED_ROOT_PK_HEX>` pair(s) for multi-operator federated quorum verification.
+        #[arg(long)]
+        federated_registry: Vec<String>,
+        /// Minimum independent operator constellations required (e.g. `2` for proofofgeography.com + pog.easyenclave.com).
+        #[arg(long, default_value_t = 0)]
+        min_networks: usize,
         #[arg(long)]
         expected_image_digest: Vec<String>,
         #[arg(long)]
@@ -293,6 +299,9 @@ enum Commands {
         /// Also exit non-zero unless hybrid post-quantum TLS 1.3 (`X25519MLKEM768`) was negotiated.
         #[arg(long, default_value_t = false)]
         require_pq_tls: bool,
+        /// Also exit non-zero unless primary PoG receipts used hybrid post-quantum Phase 1 v3 (`Ed25519+ML-DSA-65`).
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
     },
     /// Offline fail-closed verifier for a saved ConfidentialCpuEvidenceBundle JSON (including tamper/replay checks).
     VerifyLlmEvidence {
@@ -301,6 +310,10 @@ enum Commands {
         #[arg(long, default_value = "config/public_anchors.json")]
         grid: PathBuf,
         #[arg(long)]
+        federated_registry: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        min_networks: usize,
+        #[arg(long)]
         jwks_file: Option<PathBuf>,
         #[arg(long)]
         expected_image_digest: Vec<String>,
@@ -308,6 +321,8 @@ enum Commands {
         expected_audience: String,
         #[arg(long, default_value_t = false)]
         require_geo_quorum: bool,
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
         #[arg(long, default_value_t = false)]
         allow_dev_tee: bool,
     },
@@ -324,11 +339,23 @@ enum NetworkAction {
         #[arg(long)]
         key_out: PathBuf,
     },
-    /// Sign a full Anchor grid JSON using your local operator root key.
+    /// Generate a local operator NIST FIPS 204 ML-DSA-65 post-quantum root private key (chmod 0600 — keep strictly offline!).
+    InitPq {
+        #[arg(long, default_value = "proofofgeography.com")]
+        network_id: String,
+        #[arg(long, default_value = "operator")]
+        operator: String,
+        #[arg(long)]
+        pq_key_out: PathBuf,
+    },
+    /// Sign a full Anchor grid JSON using your local operator root key (and optional `--pq-key` for hybrid `ed25519+ml-dsa-65`).
     /// Fail-closed: refuses grids containing SoftwareDev anchors unless `--allow-dev-anchors` is explicitly passed.
     SignRegistry {
         #[arg(long)]
         key: PathBuf,
+        /// Optional local NIST FIPS 204 ML-DSA-65 operator root key JSON to issue a hybrid `ed25519+ml-dsa-65` registry.
+        #[arg(long)]
+        pq_key: Option<PathBuf>,
         #[arg(long)]
         network_id: String,
         #[arg(long)]
@@ -343,10 +370,13 @@ enum NetworkAction {
         #[arg(long, default_value_t = false)]
         allow_dev_anchors: bool,
     },
-    /// Issue per-Anchor signed endorsement certificates to deliver securely to each Anchor VM.
+    /// Issue per-Anchor signed endorsement certificates (hybrid `ed25519+ml-dsa-65` when `--pq-key` is supplied and anchor has `pq_public_key_hex`).
     EndorseAnchors {
         #[arg(long)]
         key: PathBuf,
+        /// Optional local NIST FIPS 204 ML-DSA-65 operator root key JSON for hybrid PQ anchor endorsements.
+        #[arg(long)]
+        pq_key: Option<PathBuf>,
         #[arg(long)]
         network_id: String,
         #[arg(long)]
@@ -374,12 +404,16 @@ enum NetworkAction {
         allow_dev_anchors: bool,
     },
     /// Verify a saved fresh `/attest?nonce=<64-hex>` JSON payload offline using the full Rust hardware TEE verifier
-    /// (pinned AMD ARK, Intel SGX Root CA, AWS Nitro Root-G1 COSE_Sign1, Ed25519 PoP, operator endorsement, and expected measurements).
+    /// (pinned AMD ARK, Intel SGX Root CA, AWS Nitro Root-G1 COSE_Sign1, Ed25519/ML-DSA-65 PoP, operator endorsement, and expected measurements).
     VerifyAttest {
         #[arg(long, alias = "registry")]
         signed_registry: PathBuf,
         #[arg(long)]
         pinned_root_pk: String,
+        #[arg(long)]
+        pinned_root_pq_pk: Option<String>,
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
         #[arg(long)]
         anchor_id: String,
         #[arg(long)]
@@ -402,6 +436,10 @@ enum NetworkAction {
         signed_registry: PathBuf,
         #[arg(long)]
         pinned_root_pk: String,
+        #[arg(long)]
+        pinned_root_pq_pk: Option<String>,
+        #[arg(long, default_value_t = false)]
+        require_pq: bool,
         #[arg(long, default_value_t = false)]
         require_fresh_attest: bool,
         #[arg(long)]
@@ -632,10 +670,13 @@ async fn main() -> Result<()> {
             max_tokens,
             temperature,
             grid,
+            federated_registry,
+            min_networks,
             expected_image_digest,
             out_evidence,
             require_geo_quorum,
             require_pq_tls,
+            require_pq,
         } => {
             demo_client::run_demo_client(demo_client::DemoClientArgs {
                 url,
@@ -643,28 +684,37 @@ async fn main() -> Result<()> {
                 max_tokens,
                 temperature,
                 grid_path: grid,
+                federated_registries: federated_registry,
+                min_networks,
                 expected_image_digest,
                 out_evidence,
                 require_geo_quorum,
                 require_pq_tls,
+                require_pq,
             })
             .await
         }
         Commands::VerifyLlmEvidence {
             evidence,
             grid,
+            federated_registry,
+            min_networks,
             jwks_file,
             expected_image_digest,
             expected_audience,
             require_geo_quorum,
+            require_pq,
             allow_dev_tee,
         } => demo_client::run_verify_llm_evidence(demo_client::VerifyLlmEvidenceArgs {
             evidence_json: evidence,
             grid_path: grid,
+            federated_registries: federated_registry,
+            min_networks,
             jwks_file,
             expected_image_digest,
             expected_audience,
             require_geo_quorum,
+            require_pq,
             allow_dev_tee,
         }),
     }
@@ -2818,6 +2868,17 @@ fn load_operator_key(path: &PathBuf) -> Result<SigningKey> {
     Ok(SigningKey::from_bytes(&arr))
 }
 
+fn load_operator_pq_key(path: &PathBuf) -> Result<MlDsa65Keypair> {
+    let text = std::fs::read_to_string(path)?;
+    let val: serde_json::Value = serde_json::from_str(&text)?;
+    let hex_str = val
+        .get("secret_key_hex")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing secret_key_hex in {}", path.display()))?;
+    let raw = hex::decode(hex_str)?;
+    Ok(MlDsa65Keypair::from_secret_bytes(&raw)?)
+}
+
 fn decode_http_chunked(mut slice: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     while let Some(pos) = slice.windows(2).position(|w| w == b"\r\n") {
@@ -2923,8 +2984,42 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             println!("  Pinned Root Public Key: {pk_hex}");
             Ok(())
         }
+        NetworkAction::InitPq {
+            network_id,
+            operator,
+            pq_key_out,
+        } => {
+            if let Some(parent) = pq_key_out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let kp = MlDsa65Keypair::generate()?;
+            let pk_hex = kp.public_key_hex();
+            let doc = json!({
+                "version": 1,
+                "network_id": network_id,
+                "operator_name": operator,
+                "algorithm": "ML-DSA-65",
+                "fips_standard": "FIPS-204",
+                "public_key_hex": pk_hex,
+                "secret_key_hex": hex::encode(kp.secret_key_bytes()),
+                "created_at_unix_s": Utc::now().timestamp().max(0) as u64,
+                "warning": "KEEP STRICTLY LOCAL & SECRET! Never commit or upload this ML-DSA-65 private key to cloud Anchor VMs."
+            });
+            std::fs::write(&pq_key_out, serde_json::to_string_pretty(&doc)? + "\n")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&pq_key_out, std::fs::Permissions::from_mode(0o600))?;
+            }
+            println!("Initialized Post-Quantum Operator Root Key (FIPS 204 ML-DSA-65) for `{network_id}` ({operator})");
+            println!("  Secret key file (0600): {}", pq_key_out.display());
+            println!("  Public key length:      {} bytes ({} hex chars)", pk_hex.len() / 2, pk_hex.len());
+            println!("  Pinned Root PQ Key:     {}…{}", &pk_hex[..24], &pk_hex[pk_hex.len() - 16..]);
+            Ok(())
+        }
         NetworkAction::SignRegistry {
             key,
+            pq_key,
             network_id,
             operator,
             grid,
@@ -2935,14 +3030,27 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             let sk = load_operator_key(&key)?;
             let anchor_grid = AnchorGrid::from_json_str(&std::fs::read_to_string(&grid)?)?;
             let now = Utc::now().timestamp().max(0) as u64;
-            let signed = SignedNetworkRegistry::sign_new(
-                &network_id,
-                &operator,
-                anchor_grid,
-                now,
-                ttl_days * 86_400,
-                &sk,
-            );
+            let signed = if let Some(ref pq_path) = pq_key {
+                let pq_kp = load_operator_pq_key(pq_path)?;
+                SignedNetworkRegistry::sign_new_hybrid(
+                    &network_id,
+                    &operator,
+                    anchor_grid,
+                    now,
+                    ttl_days * 86_400,
+                    &sk,
+                    &pq_kp,
+                )?
+            } else {
+                SignedNetworkRegistry::sign_new(
+                    &network_id,
+                    &operator,
+                    anchor_grid,
+                    now,
+                    ttl_days * 86_400,
+                    &sk,
+                )
+            };
             if !allow_dev_anchors {
                 signed.validate_production_membership()?;
             } else {
@@ -2950,12 +3058,16 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             }
             std::fs::write(&out, serde_json::to_string_pretty(&signed)? + "\n")?;
             println!(
-                "Signed {} Anchors for network `{}` (operator: {})",
+                "Signed {} Anchors for network `{}` (operator: {}, sig_alg: {})",
                 signed.grid.anchors.len(),
                 signed.network_id,
-                signed.operator_name
+                signed.operator_name,
+                signed.sig_alg.as_str()
             );
             println!("  Root Public Key:    {}", signed.root_public_key_hex);
+            if let Some(ref pq_pk) = signed.root_pq_public_key_hex {
+                println!("  Root PQ Public Key: {}… ({} B)", &pq_pk[..24], pq_pk.len() / 2);
+            }
             println!("  Operator Signature: {}…", &signed.operator_signature_hex[..24]);
             println!("  Valid TTL:          {} days", ttl_days);
             println!("  Wrote signed file:  {}", out.display());
@@ -2963,32 +3075,56 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
         }
         NetworkAction::EndorseAnchors {
             key,
+            pq_key,
             network_id,
             grid,
             out_dir,
             ttl_days,
         } => {
             let sk = load_operator_key(&key)?;
+            let pq_kp = match pq_key {
+                Some(ref p) => Some(load_operator_pq_key(p)?),
+                None => None,
+            };
             let anchor_grid = AnchorGrid::from_json_str(&std::fs::read_to_string(&grid)?)?;
             let now = Utc::now().timestamp().max(0) as u64;
             std::fs::create_dir_all(&out_dir)?;
+            let mut hybrid_count = 0usize;
             for a in &anchor_grid.anchors {
-                let cert = AnchorEndorsement::sign_new(
-                    &network_id,
-                    &a.anchor_id,
-                    &a.public_key_hex,
-                    a.location.lat,
-                    a.location.lon,
-                    now,
-                    ttl_days * 86_400,
-                    &sk,
-                );
+                let cert = match (pq_kp.as_ref(), a.pq_public_key_hex.as_deref()) {
+                    (Some(pq), Some(a_pq_pk)) => {
+                        hybrid_count += 1;
+                        AnchorEndorsement::sign_new_hybrid(
+                            &network_id,
+                            &a.anchor_id,
+                            &a.public_key_hex,
+                            a_pq_pk,
+                            a.location.lat,
+                            a.location.lon,
+                            now,
+                            ttl_days * 86_400,
+                            &sk,
+                            pq,
+                        )?
+                    }
+                    _ => AnchorEndorsement::sign_new(
+                        &network_id,
+                        &a.anchor_id,
+                        &a.public_key_hex,
+                        a.location.lat,
+                        a.location.lon,
+                        now,
+                        ttl_days * 86_400,
+                        &sk,
+                    ),
+                };
                 let p = out_dir.join(format!("{}.endorsement.json", a.anchor_id));
                 std::fs::write(p, serde_json::to_string_pretty(&cert)? + "\n")?;
             }
             println!(
-                "Issued {} signed per-Anchor endorsement certs -> {}",
+                "Issued {} signed per-Anchor endorsement certs ({} hybrid ed25519+ml-dsa-65) -> {}",
                 anchor_grid.anchors.len(),
+                hybrid_count,
                 out_dir.display()
             );
             Ok(())
@@ -3035,6 +3171,8 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
         NetworkAction::VerifyAttest {
             signed_registry,
             pinned_root_pk,
+            pinned_root_pq_pk,
+            require_pq,
             anchor_id,
             caller_nonce_hex,
             attest_json,
@@ -3046,7 +3184,12 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             let signed: SignedNetworkRegistry =
                 serde_json::from_str(&std::fs::read_to_string(&signed_registry)?)?;
             let now = Utc::now().timestamp().max(0) as u64;
-            signed.verify(Some(&pinned_root_pk), now)?;
+            signed.verify_with_pq(
+                Some(&pinned_root_pk),
+                pinned_root_pq_pk.as_deref(),
+                require_pq,
+                now,
+            )?;
             let published = signed
                 .grid
                 .by_id(&anchor_id)
@@ -3062,10 +3205,12 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             tee_policy.allowed_pcr1 = expected_pcr1;
             tee_policy.allowed_pcr2 = expected_pcr2;
 
-            let result = verify_anchor_fresh_attestation(
+            let result = verify_anchor_fresh_attestation_with_pq(
                 &resp,
                 published,
                 &pinned_root_pk,
+                pinned_root_pq_pk.as_deref(),
+                require_pq,
                 &caller_nonce_hex,
                 &tee_policy,
                 now,
@@ -3079,6 +3224,8 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
         NetworkAction::AuditLive {
             signed_registry,
             pinned_root_pk,
+            pinned_root_pq_pk,
+            require_pq,
             require_fresh_attest,
             expected_measurement,
             expected_pcr1,
@@ -3088,7 +3235,12 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             let signed: SignedNetworkRegistry =
                 serde_json::from_str(&std::fs::read_to_string(&signed_registry)?)?;
             let now = Utc::now().timestamp().max(0) as u64;
-            signed.verify(Some(&pinned_root_pk), now)?;
+            signed.verify_with_pq(
+                Some(&pinned_root_pk),
+                pinned_root_pq_pk.as_deref(),
+                require_pq,
+                now,
+            )?;
             if !allow_dev_tee {
                 signed.validate_production_hygiene()?;
             }
@@ -3103,6 +3255,7 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             tee_policy.allowed_pcr2 = expected_pcr2;
             let tee_policy = std::sync::Arc::new(tee_policy);
             let pinned_root_arc = std::sync::Arc::new(pinned_root_pk);
+            let pinned_root_pq_arc = std::sync::Arc::new(pinned_root_pq_pk);
             let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
 
             let mut handles = Vec::with_capacity(signed.grid.anchors.len());
@@ -3110,6 +3263,7 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                 let sem_c = std::sync::Arc::clone(&sem);
                 let pol_c = std::sync::Arc::clone(&tee_policy);
                 let root_c = std::sync::Arc::clone(&pinned_root_arc);
+                let root_pq_c = std::sync::Arc::clone(&pinned_root_pq_arc);
                 handles.push(tokio::spawn(async move {
                     let _permit = sem_c.acquire().await.expect("semaphore open");
                     let host = a.endpoint_tcp.split(':').next().unwrap_or("").to_string();
@@ -3119,18 +3273,21 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                         let nonce_hex = hex::encode(nonce);
                         match fetch_http_attest_json(&host, 7445, &nonce_hex).await {
                             Ok(resp) => {
-                                let r = verify_anchor_fresh_attestation(
+                                let r = verify_anchor_fresh_attestation_with_pq(
                                     &resp,
                                     &a,
                                     &root_c,
+                                    root_pq_c.as_deref(),
+                                    require_pq,
                                     &nonce_hex,
                                     &pol_c,
                                     now,
                                 );
                                 let val = serde_json::to_value(&r).unwrap_or_default();
-                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.proof_eligible, val)
+                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.post_quantum_ready, r.proof_eligible, val)
                             }
                             Err(e) => (
+                                false,
                                 false,
                                 false,
                                 false,
@@ -3140,6 +3297,7 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                                     "reachable": false,
                                     "fresh_caller_nonce_verified": false,
                                     "hardware_tee_attested": false,
+                                    "post_quantum_ready": false,
                                     "proof_eligible": false,
                                     "failure_reasons": [format!("unreachable or /attest?nonce= failed: {e}")],
                                 }),
@@ -3148,9 +3306,17 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                     } else {
                         match fetch_http_info_json(&host, 7445).await {
                             Ok(info) => {
-                                let r = verify_anchor_info_identity(&info, &a, &root_c, &pol_c, now);
+                                let r = verify_anchor_info_identity_with_pq(
+                                    &info,
+                                    &a,
+                                    &root_c,
+                                    root_pq_c.as_deref(),
+                                    require_pq,
+                                    &pol_c,
+                                    now,
+                                );
                                 let val = serde_json::to_value(&r).unwrap_or_default();
-                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.proof_eligible, val)
+                                (true, r.hardware_tee_attested, r.key_matches_published_registry, r.post_quantum_ready, r.proof_eligible, val)
                             }
                             Err(e) => {
                                 let val = serde_json::to_value(pog_proto::AnchorIdentityAuditResult {
@@ -3159,13 +3325,15 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                                     reachable: false,
                                     hardware_tee_attested: false,
                                     key_matches_published_registry: false,
+                                    pq_key_matches_published_registry: false,
                                     endorsement_matches_live_key: false,
                                     endorsement_signature_valid: false,
+                                    post_quantum_ready: false,
                                     proof_eligible: false,
                                     failure_reasons: vec![format!("unreachable: {e}")],
                                 })
                                 .unwrap_or_default();
-                                (false, false, false, false, val)
+                                (false, false, false, false, false, val)
                             }
                         }
                     }
@@ -3176,9 +3344,10 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             let mut reachable = 0usize;
             let mut attested = 0usize;
             let mut key_matched = 0usize;
+            let mut pq_ready = 0usize;
             let mut proof_eligible = 0usize;
             for h in handles {
-                let (r_ok, a_ok, k_ok, p_ok, val) = h.await?;
+                let (r_ok, a_ok, k_ok, pq_ok, p_ok, val) = h.await?;
                 if r_ok {
                     reachable += 1;
                 }
@@ -3188,6 +3357,9 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
                 if k_ok {
                     key_matched += 1;
                 }
+                if pq_ok {
+                    pq_ready += 1;
+                }
                 if p_ok {
                     proof_eligible += 1;
                 }
@@ -3195,11 +3367,14 @@ async fn run_network_action(action: NetworkAction) -> Result<()> {
             }
             let summary = json!({
                 "network_id": signed.network_id,
+                "sig_alg": signed.sig_alg.as_str(),
                 "require_fresh_attest": require_fresh_attest,
+                "require_pq": require_pq,
                 "configured": signed.grid.anchors.len(),
                 "reachable": reachable,
                 "attested_hardware_tee": attested,
                 "key_matches_published_registry": key_matched,
+                "post_quantum_ready": pq_ready,
                 "proof_eligible": proof_eligible,
                 "all_members_pass": proof_eligible == signed.grid.anchors.len() && !signed.grid.anchors.is_empty(),
                 "anchors": results,

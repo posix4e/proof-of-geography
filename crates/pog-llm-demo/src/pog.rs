@@ -13,10 +13,11 @@ use pog_geo::LatLon;
 use pog_proto::{
     anchor_handshake_attestation_policy, bind_low_latency_udp, encode_udp_punch,
     finish_phase1_client, respond_once_udp, select_committee, start_phase1_client,
-    AnchorDescriptor, AnchorGrid, AnchorReceipt, CommitteeConfig, DiagnosticAnchorObservation,
-    GeoProofBundle, Phase1ClientState, Phase1InitResponse,
+    start_phase1_client_v3, AnchorDescriptor, AnchorGrid, AnchorReceipt, CommitteeConfig,
+    DiagnosticAnchorObservation, GeoProofBundle, MlDsa65Keypair, NetworkProofSubmission,
+    Phase1ClientState, Phase1InitResponse,
 };
-use pog_tee::{TeeProvider, TeeVendor, WorkloadKeypair};
+use pog_tee::{TeeAttestationQuote, TeeProvider, TeeVendor, WorkloadKeypair};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -47,22 +48,42 @@ async fn read_bounded_line_timeout<R: tokio::io::AsyncBufRead + Unpin>(
 pub struct OutOfBandPogResult {
     /// Present ONLY when >= 1 real non-SoftwareDev hardware TEE anchor completed Phase 2 UDP!
     pub production_bundle: Option<GeoProofBundle>,
+    /// Multi-operator federated proof submissions (primary + independent partner constellations,
+    /// e.g. `proofofgeography.com` + `pog.easyenclave.com`) bound to the SAME enclave key & epoch!
+    pub federated_submissions: Vec<NetworkProofSubmission>,
     /// Transparent diagnostic observations (NEVER used as geographic proof).
     pub diagnostic_observations: Vec<DiagnosticAnchorObservation>,
 }
 
-/// Run one out-of-band PoG refresh round from inside the enclave.
+/// Run one out-of-band PoG refresh round from inside the enclave across the primary constellation
+/// AND any configured independent federated constellations using the SAME enclave key & epoch.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_out_of_band_pog_refresh(
+    primary_network_id: &str,
     grid: &AnchorGrid,
+    partner_grids: &[(String, AnchorGrid)],
     keypair: &WorkloadKeypair,
+    pq_keypair: &MlDsa65Keypair,
     tee_provider: &dyn TeeProvider,
     claimed_target: LatLon,
 ) -> OutOfBandPogResult {
     let now = Utc::now().timestamp().max(0) as u64;
     let pk_hex = keypair.public_key_hex();
+    let pk_bytes = keypair.public_key_bytes();
 
-    // 1. Attempt production hardware-only PoG UDP distance-bounding against eligible non-SoftwareDev
-    //    anchors (NEVER counting self!).
+    // Shared epoch + hardware TEE quote so primary and all federated partner submissions bind
+    // cryptographically to the exact same enclave identity & signed `pog_epoch_challenge_hex`!
+    let hour_bucket = now / 3600;
+    let mut h = blake3::Hasher::new();
+    h.update(b"pog-llm-demo-epoch-v1");
+    h.update(&hour_bucket.to_le_bytes());
+    let epoch = *h.finalize().as_bytes();
+    let shared_quote = tee_provider.attest(&pk_bytes, &epoch, None).ok();
+
+    let mut federated_submissions = Vec::new();
+
+    // 1. Attempt production hardware-only PoG UDP distance-bounding against primary constellation
+    //    (auto-upgrading to Phase 1 v3 hybrid PQ when an anchor publishes `pq_public_key_hex`!).
     let hw_anchors: Vec<AnchorDescriptor> = grid
         .anchors
         .iter()
@@ -75,18 +96,97 @@ pub async fn run_out_of_band_pog_refresh(
         .collect();
 
     let production_bundle = if !hw_anchors.is_empty() {
-        let hw_grid = AnchorGrid {
-            version: grid.version.clone(),
-            grid_name: grid.grid_name.clone(),
-            description: grid.description.clone(),
-            anchors: hw_anchors,
-        };
-        try_probe_hardware_committee(&hw_grid, keypair, tee_provider, claimed_target, now)
+        if let Some(ref prover_quote) = shared_quote {
+            let hw_grid = AnchorGrid {
+                version: grid.version.clone(),
+                grid_name: grid.grid_name.clone(),
+                description: grid.description.clone(),
+                anchors: hw_anchors,
+            };
+            try_probe_hardware_committee(
+                &hw_grid,
+                keypair,
+                pq_keypair,
+                prover_quote,
+                &epoch,
+                claimed_target,
+                2_500.0,
+                7_500.0,
+                now,
+            )
             .await
             .ok()
+        } else {
+            None
+        }
     } else {
         None
     };
+
+    if let Some(ref primary_bundle) = production_bundle {
+        federated_submissions.push(NetworkProofSubmission {
+            network_id: primary_network_id.to_string(),
+            bundle: primary_bundle.clone(),
+        });
+    }
+
+    // 1B. Independently probe every verified federated partner constellation (e.g. pog.easyenclave.com)
+    //     using the SAME enclave keypair, epoch challenge, and hardware TEE quote!
+    if let Some(ref prover_quote) = shared_quote {
+        for (partner_id, pgrid) in partner_grids {
+            let partner_hw: Vec<AnchorDescriptor> = pgrid
+                .anchors
+                .iter()
+                .filter(|a| {
+                    a.tee_vendor != TeeVendor::SoftwareDev
+                        && !a.diagnostic_only
+                        && !a.public_key_hex.eq_ignore_ascii_case(&pk_hex)
+                })
+                .cloned()
+                .collect();
+            if partner_hw.is_empty() {
+                continue;
+            }
+            let hw_grid = AnchorGrid {
+                version: pgrid.version.clone(),
+                grid_name: pgrid.grid_name.clone(),
+                description: pgrid.description.clone(),
+                anchors: partner_hw,
+            };
+            match try_probe_hardware_committee(
+                &hw_grid,
+                keypair,
+                pq_keypair,
+                prover_quote,
+                &epoch,
+                claimed_target,
+                3_500.0,
+                12_000.0,
+                now,
+            )
+            .await
+            {
+                Ok(p_bundle) => {
+                    tracing::info!(
+                        network_id = %partner_id,
+                        receipts = p_bundle.receipts.len(),
+                        "Independent federated constellation issued signed PoG receipts"
+                    );
+                    federated_submissions.push(NetworkProofSubmission {
+                        network_id: partner_id.clone(),
+                        bundle: p_bundle,
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        network_id = %partner_id,
+                        error = %e,
+                        "Federated partner constellation probe did not complete"
+                    );
+                }
+            }
+        }
+    }
 
     // 2. Separately measure diagnostic-only TCP/RTT observations ONLY against explicitly
     //    non-production / `SoftwareDev` / `diagnostic_only` anchors (NEVER wasting extra raw
@@ -128,6 +228,7 @@ pub async fn run_out_of_band_pog_refresh(
 
     OutOfBandPogResult {
         production_bundle,
+        federated_submissions,
         diagnostic_observations,
     }
 }
@@ -165,32 +266,29 @@ async fn measure_diagnostic_tcp_rtt(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn try_probe_hardware_committee(
     hw_grid: &AnchorGrid,
     keypair: &WorkloadKeypair,
-    tee_provider: &dyn TeeProvider,
+    pq_keypair: &MlDsa65Keypair,
+    prover_quote: &TeeAttestationQuote,
+    epoch: &[u8; 32],
     target: LatLon,
+    required_radius_km: f64,
+    max_regional_km: f64,
     now: u64,
 ) -> Result<GeoProofBundle> {
-    let hour_bucket = now / 3600;
-    let mut h = blake3::Hasher::new();
-    h.update(b"pog-llm-demo-epoch-v1");
-    h.update(&hour_bucket.to_le_bytes());
-    let epoch = *h.finalize().as_bytes();
     let epoch_hex = hex::encode(epoch);
-
-    let pk_bytes = keypair.public_key_bytes();
     let pk_hex = keypair.public_key_hex();
-    let prover_quote = tee_provider.attest(&pk_bytes, &epoch, None)?;
 
     let sel = select_committee(
         hw_grid,
         &pk_hex,
-        &epoch,
+        epoch,
         target,
         &CommitteeConfig {
             committee_size: 16,
-            max_regional_km: 7_500.0,
+            max_regional_km,
             ..CommitteeConfig::default()
         },
     );
@@ -202,16 +300,32 @@ async fn try_probe_hardware_committee(
         let Ok(local_udp_port) = udp_sock.local_addr().map(|a| a.port()) else {
             continue;
         };
-        let Ok(client_state) = start_phase1_client(
-            keypair,
-            prover_quote.clone(),
-            &epoch,
-            &anchor.anchor_id,
-            &anchor.public_key_hex,
-            anchor.tee_vendor,
-            local_udp_port,
-            6,
-        ) else {
+        let client_state_res = if let Some(ref anchor_pq_pk) = anchor.pq_public_key_hex {
+            start_phase1_client_v3(
+                keypair,
+                pq_keypair,
+                prover_quote.clone(),
+                epoch,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                Some(anchor_pq_pk.as_str()),
+                anchor.tee_vendor,
+                local_udp_port,
+                6,
+            )
+        } else {
+            start_phase1_client(
+                keypair,
+                prover_quote.clone(),
+                epoch,
+                &anchor.anchor_id,
+                &anchor.public_key_hex,
+                anchor.tee_vendor,
+                local_udp_port,
+                6,
+            )
+        };
+        let Ok(client_state) = client_state_res else {
             continue;
         };
         let aid = anchor.anchor_id.clone();
@@ -226,6 +340,7 @@ async fn try_probe_hardware_committee(
                 Ok(r) => {
                     tracing::info!(
                         anchor_id = %aid,
+                        sig_alg = r.sig_alg.as_str(),
                         rtt_min_us = r.rtt_min_us,
                         "Hardware TEE anchor issued signed PoG UDP receipt"
                     );
@@ -246,8 +361,8 @@ async fn try_probe_hardware_committee(
         epoch_challenge_hex: epoch_hex,
         client_nonce_hex: None,
         target_location: target,
-        required_radius_km: 2_500.0,
-        prover_quote,
+        required_radius_km,
+        prover_quote: prover_quote.clone(),
         receipts,
         calibrated_velocity_km_per_s: Some(145_000.0),
         prev_chain_hash_hex: None,
@@ -315,7 +430,7 @@ async fn probe_single_anchor(
     )
     .await?;
     let receipt: AnchorReceipt = serde_json::from_str(receipt_line.trim())?;
-    receipt.verify(&anchor.public_key_hex)?;
+    receipt.verify_hybrid(&anchor.public_key_hex, anchor.pq_public_key_hex.as_deref())?;
     Ok(receipt)
 }
 

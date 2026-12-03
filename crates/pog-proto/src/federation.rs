@@ -585,8 +585,12 @@ pub struct AnchorIdentityAuditResult {
     pub reachable: bool,
     pub hardware_tee_attested: bool,
     pub key_matches_published_registry: bool,
+    #[serde(default)]
+    pub pq_key_matches_published_registry: bool,
     pub endorsement_matches_live_key: bool,
     pub endorsement_signature_valid: bool,
+    #[serde(default)]
+    pub post_quantum_ready: bool,
     pub proof_eligible: bool,
     pub failure_reasons: Vec<String>,
 }
@@ -605,6 +609,27 @@ pub fn verify_anchor_info_identity(
     info: &AnchorLiveInfo,
     published: &AnchorDescriptor,
     pinned_root_pk_hex: &str,
+    tee_policy: &AttestationPolicy,
+    now_unix_s: u64,
+) -> AnchorIdentityAuditResult {
+    verify_anchor_info_identity_with_pq(
+        info,
+        published,
+        pinned_root_pk_hex,
+        None,
+        false,
+        tee_policy,
+        now_unix_s,
+    )
+}
+
+/// Extended `/info` identity verifier with optional hybrid post-quantum (`ed25519+ml-dsa-65` + Phase 1 v3) enforcement.
+pub fn verify_anchor_info_identity_with_pq(
+    info: &AnchorLiveInfo,
+    published: &AnchorDescriptor,
+    pinned_root_pk_hex: &str,
+    pinned_root_pq_pk_hex: Option<&str>,
+    require_pq: bool,
     tee_policy: &AttestationPolicy,
     now_unix_s: u64,
 ) -> AnchorIdentityAuditResult {
@@ -628,8 +653,28 @@ pub fn verify_anchor_info_identity(
         ));
     }
 
+    let pq_key_matches_published = match (
+        published.pq_public_key_hex.as_deref(),
+        info.pq_public_key_hex.as_deref(),
+    ) {
+        (Some(pub_pq), Some(live_pq)) => {
+            let eq = pub_pq.eq_ignore_ascii_case(live_pq);
+            if !eq {
+                failures.push("live pq_public_key_hex does not match published registry pq_public_key_hex".into());
+            }
+            eq
+        }
+        (Some(_), None) => {
+            failures.push("published registry pins pq_public_key_hex, but live /info omitted pq_public_key_hex".into());
+            false
+        }
+        (None, _) => false,
+    };
+
+    let supports_v3 = info.supported_protocol_versions.contains(&3);
     let mut endorsement_matches_live = false;
     let mut endorsement_sig_valid = false;
+    let mut endorsement_pq_verified = false;
     match &info.operator_endorsement {
         None => {
             failures.push("missing operator_endorsement on live /info".into());
@@ -650,10 +695,35 @@ pub fn verify_anchor_info_identity(
                         .into(),
                 );
             }
-            match cert.verify(pinned_root_pk_hex, now_unix_s) {
-                Ok(()) => endorsement_sig_valid = true,
+            if let (Some(cert_pq), Some(live_pq)) = (
+                cert.anchor_pq_public_key_hex.as_deref(),
+                info.pq_public_key_hex.as_deref(),
+            ) {
+                if !cert_pq.eq_ignore_ascii_case(live_pq) {
+                    endorsement_matches_live = false;
+                    failures.push("endorsement anchor_pq_public_key_hex != live pq_public_key_hex".into());
+                }
+            }
+            match cert.verify_with_pq(pinned_root_pk_hex, pinned_root_pq_pk_hex, require_pq, now_unix_s) {
+                Ok(()) => {
+                    endorsement_sig_valid = true;
+                    endorsement_pq_verified = cert.sig_alg.is_post_quantum_hybrid();
+                }
                 Err(e) => failures.push(format!("endorsement verification failed: {e}")),
             }
+        }
+    }
+
+    let post_quantum_ready = pq_key_matches_published && supports_v3 && endorsement_pq_verified;
+    if require_pq {
+        if !pq_key_matches_published {
+            failures.push("require_pq enabled: anchor missing verified pq_public_key_hex match".into());
+        }
+        if !supports_v3 {
+            failures.push("require_pq enabled: live /info does not advertise Phase 1 v3 support".into());
+        }
+        if !endorsement_pq_verified {
+            failures.push("require_pq enabled: operator_endorsement is not hybrid ed25519+ml-dsa-65".into());
         }
     }
 
@@ -696,6 +766,7 @@ pub fn verify_anchor_info_identity(
         && key_matches_published
         && endorsement_matches_live
         && endorsement_sig_valid
+        && (!require_pq || post_quantum_ready)
         && (hardware_tee_attested || tee_policy.allow_software_dev);
 
     AnchorIdentityAuditResult {
@@ -704,8 +775,10 @@ pub fn verify_anchor_info_identity(
         reachable: true,
         hardware_tee_attested,
         key_matches_published_registry: key_matches_published,
+        pq_key_matches_published_registry: pq_key_matches_published,
         endorsement_matches_live_key: endorsement_matches_live,
         endorsement_signature_valid: endorsement_sig_valid,
+        post_quantum_ready,
         proof_eligible,
         failure_reasons: failures,
     }
@@ -722,7 +795,13 @@ pub struct AnchorFreshAttestResponse {
     pub fresh_caller_nonce: bool,
     pub caller_nonce_hex: String,
     pub public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_protocol_versions: Vec<u8>,
     pub proof_of_possession_sig_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof_of_possession_pq_sig_hex: Option<String>,
     pub tee_quote: Option<TeeAttestationQuote>,
     pub operator_endorsement: Option<AnchorEndorsement>,
     #[serde(default)]
@@ -737,14 +816,22 @@ pub struct AnchorFreshAttestAuditResult {
     pub anchor_id: String,
     pub tee_vendor: TeeVendor,
     pub public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_public_key_hex: Option<String>,
     pub workload_measurement_hex: Option<String>,
     pub fresh_caller_nonce_verified: bool,
     pub proof_of_possession_verified: bool,
+    #[serde(default)]
+    pub pq_proof_of_possession_verified: bool,
     pub hardware_tee_attested: bool,
     pub key_matches_published_registry: bool,
+    #[serde(default)]
+    pub pq_key_matches_published_registry: bool,
     pub endorsement_matches_live_key: bool,
     pub endorsement_signature_valid: bool,
     pub endorsement_coords_match_registry: bool,
+    #[serde(default)]
+    pub post_quantum_ready: bool,
     pub proof_eligible: bool,
     pub failure_reasons: Vec<String>,
 }
@@ -774,6 +861,31 @@ pub fn verify_anchor_fresh_attestation(
     resp: &AnchorFreshAttestResponse,
     published: &AnchorDescriptor,
     pinned_root_pk_hex: &str,
+    expected_caller_nonce_hex: &str,
+    tee_policy: &AttestationPolicy,
+    now_unix_s: u64,
+) -> AnchorFreshAttestAuditResult {
+    verify_anchor_fresh_attestation_with_pq(
+        resp,
+        published,
+        pinned_root_pk_hex,
+        None,
+        false,
+        expected_caller_nonce_hex,
+        tee_policy,
+        now_unix_s,
+    )
+}
+
+/// Extended fresh `/attest?nonce=` verifier with optional hybrid post-quantum (`ML-DSA-65` PoP +
+/// `pq_public_key_hex` registry match + Phase 1 v3 + hybrid PQ operator endorsement) enforcement.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_anchor_fresh_attestation_with_pq(
+    resp: &AnchorFreshAttestResponse,
+    published: &AnchorDescriptor,
+    pinned_root_pk_hex: &str,
+    pinned_root_pq_pk_hex: Option<&str>,
+    require_pq: bool,
     expected_caller_nonce_hex: &str,
     tee_policy: &AttestationPolicy,
     now_unix_s: u64,
@@ -816,6 +928,24 @@ pub fn verify_anchor_fresh_attestation(
         ));
     }
 
+    let pq_key_matches_published = match (
+        published.pq_public_key_hex.as_deref(),
+        resp.pq_public_key_hex.as_deref(),
+    ) {
+        (Some(pub_pq), Some(live_pq)) => {
+            let eq = pub_pq.eq_ignore_ascii_case(live_pq);
+            if !eq {
+                failures.push("live pq_public_key_hex does not match signed registry pq_public_key_hex".into());
+            }
+            eq
+        }
+        (Some(_), None) => {
+            failures.push("signed registry pins pq_public_key_hex, but live /attest omitted pq_public_key_hex".into());
+            false
+        }
+        (None, _) => false,
+    };
+
     if resp.tee_vendor != published.tee_vendor {
         failures.push(format!(
             "live tee_vendor {:?} does not match signed registry tee_vendor {:?}",
@@ -826,6 +956,7 @@ pub fn verify_anchor_fresh_attestation(
     let mut endorsement_matches_live = false;
     let mut endorsement_sig_valid = false;
     let mut endorsement_coords_match = false;
+    let mut endorsement_pq_verified = false;
     match &resp.operator_endorsement {
         None => failures.push("missing operator_endorsement on /attest response".into()),
         Some(cert) => {
@@ -844,6 +975,15 @@ pub fn verify_anchor_fresh_attestation(
                         .into(),
                 );
             }
+            if let (Some(cert_pq), Some(live_pq)) = (
+                cert.anchor_pq_public_key_hex.as_deref(),
+                resp.pq_public_key_hex.as_deref(),
+            ) {
+                if !cert_pq.eq_ignore_ascii_case(live_pq) {
+                    endorsement_matches_live = false;
+                    failures.push("endorsement anchor_pq_public_key_hex != live pq_public_key_hex".into());
+                }
+            }
             endorsement_coords_match = (cert.lat - published.location.lat).abs() <= 0.001
                 && (cert.lon - published.location.lon).abs() <= 0.001;
             if !endorsement_coords_match {
@@ -852,8 +992,11 @@ pub fn verify_anchor_fresh_attestation(
                     cert.lat, cert.lon, published.location.lat, published.location.lon
                 ));
             }
-            match cert.verify(pinned_root_pk_hex, now_unix_s) {
-                Ok(()) => endorsement_sig_valid = true,
+            match cert.verify_with_pq(pinned_root_pk_hex, pinned_root_pq_pk_hex, require_pq, now_unix_s) {
+                Ok(()) => {
+                    endorsement_sig_valid = true;
+                    endorsement_pq_verified = cert.sig_alg.is_post_quantum_hybrid();
+                }
                 Err(e) => failures.push(format!("endorsement signature verification failed: {e}")),
             }
         }
@@ -861,6 +1004,7 @@ pub fn verify_anchor_fresh_attestation(
 
     let mut hardware_tee_attested = false;
     let mut pop_verified = false;
+    let mut pq_pop_verified = false;
     let mut workload_measurement_hex = None;
 
     if !resp.tee_vendor.is_production_hardware_tee() && !tee_policy.allow_software_dev {
@@ -902,6 +1046,19 @@ pub fn verify_anchor_fresh_attestation(
                 _ => failures.push("Ed25519 Proof-of-Possession signature verification failed".into()),
             }
 
+            // Verify ML-DSA-65 Proof-of-Possession when present (or required under --require-pq).
+            if let (Some(pq_pk), Some(pq_sig)) = (
+                resp.pq_public_key_hex.as_deref(),
+                resp.proof_of_possession_pq_sig_hex.as_deref(),
+            ) {
+                match verify_ml_dsa_65_hex(pq_pk, &pop_msg, pq_sig, "attest.proof_of_possession_pq_sig_hex") {
+                    Ok(()) => pq_pop_verified = true,
+                    Err(e) => failures.push(format!("ML-DSA-65 Proof-of-Possession failed: {e}")),
+                }
+            } else if require_pq {
+                failures.push("require_pq enabled: /attest missing pq_public_key_hex or proof_of_possession_pq_sig_hex".into());
+            }
+
             if !expected_nonce_bytes.is_empty() {
                 match verify_quote(quote, &expected_nonce_bytes, tee_policy, now_unix_s) {
                     Ok(verified) => {
@@ -916,6 +1073,21 @@ pub fn verify_anchor_fresh_attestation(
         }
     }
 
+    let supports_v3 = resp.supported_protocol_versions.contains(&3);
+    let post_quantum_ready =
+        pq_key_matches_published && pq_pop_verified && supports_v3 && endorsement_pq_verified;
+    if require_pq {
+        if !pq_key_matches_published {
+            failures.push("require_pq enabled: pq_public_key_hex not pinned/matched in signed registry".into());
+        }
+        if !supports_v3 {
+            failures.push("require_pq enabled: live /attest does not advertise Phase 1 v3 support".into());
+        }
+        if !endorsement_pq_verified {
+            failures.push("require_pq enabled: operator_endorsement is not hybrid ed25519+ml-dsa-65".into());
+        }
+    }
+
     let proof_eligible = failures.is_empty()
         && fresh_nonce_matched
         && pop_verified
@@ -923,20 +1095,25 @@ pub fn verify_anchor_fresh_attestation(
         && endorsement_matches_live
         && endorsement_sig_valid
         && endorsement_coords_match
+        && (!require_pq || post_quantum_ready)
         && (hardware_tee_attested || tee_policy.allow_software_dev);
 
     AnchorFreshAttestAuditResult {
         anchor_id: published.anchor_id.clone(),
         tee_vendor: resp.tee_vendor,
         public_key_hex: resp.public_key_hex.clone(),
+        pq_public_key_hex: resp.pq_public_key_hex.clone(),
         workload_measurement_hex,
         fresh_caller_nonce_verified: fresh_nonce_matched && pop_verified && (hardware_tee_attested || tee_policy.allow_software_dev),
         proof_of_possession_verified: pop_verified,
+        pq_proof_of_possession_verified: pq_pop_verified,
         hardware_tee_attested,
         key_matches_published_registry: key_matches_published,
+        pq_key_matches_published_registry: pq_key_matches_published,
         endorsement_matches_live_key: endorsement_matches_live,
         endorsement_signature_valid: endorsement_sig_valid,
         endorsement_coords_match_registry: endorsement_coords_match,
+        post_quantum_ready,
         proof_eligible,
         failure_reasons: failures,
     }
@@ -947,6 +1124,8 @@ pub fn verify_anchor_fresh_attestation(
 pub struct TrustedNetwork {
     pub network_id: String,
     pub pinned_root_public_key_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_root_pq_public_key_hex: Option<String>,
     pub signed_registry: SignedNetworkRegistry,
 }
 
@@ -1030,10 +1209,12 @@ pub fn verify_federated_proof(
             continue;
         }
 
-        if let Err(e) = net
-            .signed_registry
-            .verify(Some(&net.pinned_root_public_key_hex), now_unix_s)
-        {
+        if let Err(e) = net.signed_registry.verify_with_pq(
+            Some(&net.pinned_root_public_key_hex),
+            net.pinned_root_pq_public_key_hex.as_deref(),
+            false,
+            now_unix_s,
+        ) {
             per_network.push(PerNetworkVerification {
                 network_id: sub.network_id.clone(),
                 operator_name: net.signed_registry.operator_name.clone(),
@@ -1345,7 +1526,10 @@ mod tests {
             fresh_caller_nonce: true,
             caller_nonce_hex: nonce_hex.clone(),
             public_key_hex: node_pk_hex,
+            pq_public_key_hex: None,
+            supported_protocol_versions: vec![2, 3],
             proof_of_possession_sig_hex: pop_sig,
+            proof_of_possession_pq_sig_hex: None,
             tee_quote: Some(quote),
             operator_endorsement: Some(cert),
             endorsement_status: Some("verified".into()),

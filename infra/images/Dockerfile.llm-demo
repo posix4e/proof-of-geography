@@ -56,7 +56,8 @@ COPY --from=builder /model/qwen2.5-0.5b-instruct-q4_k_m.gguf /opt/pog/model/qwen
 COPY --from=builder /model/tokenizer.json /opt/pog/model/tokenizer.json
 COPY --from=builder /model/LICENSE /opt/pog/model/LICENSE
 COPY --from=builder /src/config/public_anchors.json /etc/pog/public_anchors.json
+COPY --from=builder /src/config/easyenclave_signed_network.json /etc/pog/easyenclave_signed_network.json
 COPY --from=builder /out/SHA256SUMS /etc/pog/SHA256SUMS
 EXPOSE 443/tcp
 ENTRYPOINT ["/usr/local/bin/pog-llm-demo"]
-CMD ["--domain", "llm.proofofgeography.com", "--https-listen", "0.0.0.0:443", "--tls-mode", "acme-prod", "--model-dir", "/opt/pog/model", "--grid-path", "/etc/pog/public_anchors.json", "--oidc-audience", "https://llm.proofofgeography.com", "--claimed-lat", "48.8566", "--claimed-lon", "2.3522"]
+CMD ["--domain", "llm.proofofgeography.com", "--https-listen", "0.0.0.0:443", "--tls-mode", "acme-prod", "--model-dir", "/opt/pog/model", "--grid-path", "/etc/pog/public_anchors.json", "--primary-network-id", "proofofgeography.com", "--federated-registry", "/etc/pog/easyenclave_signed_network.json:37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727", "--oidc-audience", "https://llm.proofofgeography.com", "--claimed-lat", "48.8566", "--claimed-lon", "2.3522"]

@@ -45,10 +45,11 @@ pub use cpu_inference::{
     PINNED_MODEL_WEIGHTS_SHA256,
 };
 pub use federation::{
-    attest_pop_signing_message, verify_anchor_fresh_attestation, verify_anchor_info_identity,
-    verify_federated_proof, AnchorEndorsement, AnchorFreshAttestAuditResult,
-    AnchorFreshAttestResponse, AnchorIdentityAuditResult, AnchorLiveInfo,
-    FederatedVerificationReport, NetworkProofSubmission, PerNetworkVerification,
+    attest_pop_signing_message, verify_anchor_fresh_attestation,
+    verify_anchor_fresh_attestation_with_pq, verify_anchor_info_identity,
+    verify_anchor_info_identity_with_pq, verify_federated_proof, AnchorEndorsement,
+    AnchorFreshAttestAuditResult, AnchorFreshAttestResponse, AnchorIdentityAuditResult,
+    AnchorLiveInfo, FederatedVerificationReport, NetworkProofSubmission, PerNetworkVerification,
     SignedNetworkRegistry, TrustedNetwork,
 };
 pub use inference::{

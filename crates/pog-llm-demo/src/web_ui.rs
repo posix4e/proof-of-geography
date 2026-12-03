@@ -349,15 +349,23 @@ print("Verification report:", http_client.last_report)</pre>
           <div class="k">Git Revision</div><div class="v">${esc(info.model_runtime.git_revision)}</div>
         `;
         const geoBadge = document.getElementById('badge-geo');
+        const fedNets = info.federated_constellations || [];
         if (info.production_geo_quorum_available) {
-          geoBadge.textContent = 'PROD QUORUM READY';
+          geoBadge.textContent = fedNets.length >= 2
+            ? `${fedNets.length}-OPERATOR FEDERATED QUORUM`
+            : 'PROD QUORUM READY';
           geoBadge.className = 'badge ok';
         } else {
           geoBadge.textContent = 'UNPROVEN (DIAGNOSTIC ONLY)';
           geoBadge.className = 'badge warn';
         }
+        const fedSummary = fedNets.length
+          ? fedNets.map(f => `${f.network_id} (${f.receipt_count} HW receipts${f.post_quantum_hybrid ? ', PQ Ed25519+ML-DSA-65' : ''})`).join(' + ')
+          : 'Waiting for initial refresh…';
         document.getElementById('kv-geo').innerHTML = `
-          <div class="k">Production Quorum</div><div class="v">${info.production_geo_quorum_available ? 'Hardware TEE anchor bundle attached' : 'Insufficient production hardware TEE anchors (0/42 published nodes are hardware TEEs yet — location NOT claimed)'}</div>
+          <div class="k">Production Quorum</div><div class="v">${info.production_geo_quorum_available ? 'Hardware TEE anchor bundle attached' : 'Waiting for hardware TEE anchor refresh…'}</div>
+          <div class="k">Federated Operators</div><div class="v">${esc(fedSummary)}</div>
+          <div class="k">Post-Quantum</div><div class="v">TLS 1.3 ${esc(info.tls_post_quantum_group_supported || 'X25519MLKEM768')} · PoG Receipts: ${info.post_quantum_receipts_active ? 'Hybrid Ed25519+ML-DSA-65 (Phase 1 v3)' : 'Classical Ed25519 (Phase 1 v2)'}</div>
           <div class="k">Cloud VM Metadata</div><div class="v">${esc(info.gcp_cloud_metadata_zone || 'none')} (cloud metadata only — NOT speed-of-light proof)</div>
           <div class="k">Self-Anchoring</div><div class="v">Forbidden (prover key excluded from anchor quorum)</div>
         `;
@@ -369,7 +377,7 @@ print("Verification report:", http_client.last_report)</pre>
           : 'No diagnostic observations recorded yet.';
         if (info.container_image_digest && info.container_image_digest.startsWith('sha256:')) {
           document.getElementById('snippet-cli').textContent =
-            `cargo run --release --bin pog-cli -- demo-client ${window.location.origin} \\\n  --expected-image-digest ${info.container_image_digest} \\\n  --prompt "What is 19 * 23? Answer in one sentence." \\\n  --out-evidence evidence.json`;
+            `cargo run --release --bin pog-cli -- demo-client ${window.location.origin} \\\n  --expected-image-digest ${info.container_image_digest} \\\n  --grid config/public_anchors.json \\\n  --federated-registry config/signed_public_network.json:fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1 \\\n  --federated-registry config/easyenclave_signed_network.json:37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727 \\\n  --min-networks 2 --require-geo-quorum --require-pq-tls --require-pq \\\n  --prompt "What is 19 * 23? Answer in one sentence." \\\n  --out-evidence evidence.json`;
           const sdkEl = document.getElementById('snippet-sdk-verify');
           if (sdkEl) {
             sdkEl.textContent =
@@ -378,6 +386,15 @@ from sdks.python.pog_openai_verifier import PogVerifiedHttpClient
 
 http_client = PogVerifiedHttpClient(
     expected_image_digest="${info.container_image_digest}",
+    anchor_grid="config/public_anchors.json",
+    federated_registries=[
+        ("config/signed_public_network.json", "fdff6d6d0b8364e459ffbb921430e39411bd812ec3ce766c2904b39bfa996ee1"),
+        ("config/easyenclave_signed_network.json", "37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727"),
+    ],
+    min_independent_networks=2,
+    require_pq_tls=True,
+    require_geo_quorum=True,
+    require_post_quantum=True,
     strict=True,
 )
 client = OpenAI(

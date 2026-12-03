@@ -30,8 +30,9 @@ use pog_geo::LatLon;
 use pog_proto::{
     compute_blinded_output_commitment, compute_blinded_request_commitment,
     compute_hardware_quote_digest, AnchorGrid, ConfidentialCpuEvidenceBundle,
-    ConfidentialCpuInferenceReceipt, DiagnosticAnchorObservation, GeoProofBundle,
-    ModelRuntimeIdentity, CLAIM_MODE_CONFIDENTIAL_CPU_TEE_INFERENCE, HTTP_HEADER_POG_CLAIM_MODE,
+    ConfidentialCpuInferenceReceipt, DiagnosticAnchorObservation, GeoProofBundle, MlDsa65Keypair,
+    ModelRuntimeIdentity, NetworkProofSubmission, SignedNetworkRegistry,
+    CLAIM_MODE_CONFIDENTIAL_CPU_TEE_INFERENCE, HTTP_HEADER_POG_CLAIM_MODE,
     HTTP_HEADER_POG_CLIENT_NONCE, HTTP_HEADER_POG_COMMITMENT_SALT,
     HTTP_HEADER_POG_INFERENCE_RECEIPT, HTTP_HEADER_POG_RECEIPT_ID, HTTP_HEADER_POG_RECEIPT_SHA256,
     LLM_DEMO_DEFAULT_AUDIENCE, PINNED_MODEL_ID,
@@ -81,6 +82,13 @@ struct Args {
     model_dir: PathBuf,
     #[arg(long, default_value = "/etc/pog/public_anchors.json")]
     grid_path: PathBuf,
+    /// Primary constellation network ID (paired with `--grid-path`).
+    #[arg(long, default_value = "proofofgeography.com")]
+    primary_network_id: String,
+    /// Repeatable `<SIGNED_REGISTRY_PATH>:<PINNED_ROOT_PK_HEX>` for independent partner constellations
+    /// (e.g. `pog.easyenclave.com`), verified against their pinned root public key at startup!
+    #[arg(long)]
+    federated_registry: Vec<String>,
     #[arg(long, default_value = LLM_DEMO_DEFAULT_AUDIENCE)]
     oidc_audience: String,
     #[arg(long, default_value_t = 48.8566)]
@@ -178,6 +186,7 @@ struct DemoState {
     receipts: RwLock<ReceiptStore>,
     latest_hw_quote: RwLock<TeeAttestationQuote>,
     latest_pog_bundle: RwLock<Option<GeoProofBundle>>,
+    latest_federated_submissions: RwLock<Vec<NetworkProofSubmission>>,
     diagnostic_rtts: RwLock<Vec<DiagnosticAnchorObservation>>,
     acme_last_status: RwLock<String>,
 }
@@ -297,7 +306,29 @@ async fn models_handler(State(state): State<Arc<DemoState>>) -> Json<serde_json:
 async fn info_handler(State(state): State<Arc<DemoState>>) -> Json<serde_json::Value> {
     let hw_quote = state.latest_hw_quote.read().unwrap().clone();
     let live_tls = state.cert_resolver.current_identity();
-    let prod_pog = state.latest_pog_bundle.read().unwrap().is_some();
+    let prod_pog_opt = state.latest_pog_bundle.read().unwrap().clone();
+    let prod_pog = prod_pog_opt.is_some();
+    let pq_receipts_active = prod_pog_opt
+        .as_ref()
+        .map(|b| {
+            !b.receipts.is_empty()
+                && b.receipts
+                    .iter()
+                    .all(|r| r.sig_alg.is_post_quantum_hybrid())
+        })
+        .unwrap_or(false);
+    let fed_subs = state.latest_federated_submissions.read().unwrap().clone();
+    let fed_networks: Vec<serde_json::Value> = fed_subs
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "network_id": s.network_id,
+                "receipt_count": s.bundle.receipts.len(),
+                "post_quantum_hybrid": !s.bundle.receipts.is_empty()
+                    && s.bundle.receipts.iter().all(|r| r.sig_alg.is_post_quantum_hybrid()),
+            })
+        })
+        .collect();
     let diag_rtts = state.diagnostic_rtts.read().unwrap().clone();
     Json(serde_json::json!({
         "domain": state.domain,
@@ -310,9 +341,12 @@ async fn info_handler(State(state): State<Arc<DemoState>>) -> Json<serde_json::V
         "tls_leaf_cert_sha256_hex": live_tls.as_ref().map(|t| t.leaf_cert_sha256_hex.clone()),
         "tls_cert_prover_binding_sig_hex": live_tls.as_ref().map(|t| t.cert_prover_binding_sig_hex.clone()),
         "tls_issuer": live_tls.as_ref().map(|t| t.issuer_note.clone()).unwrap_or_else(|| "initializing".into()),
+        "tls_post_quantum_group_supported": "X25519MLKEM768",
         "acme_status": state.acme_last_status.read().unwrap().clone(),
         "model_runtime": state.model_runtime,
         "production_geo_quorum_available": prod_pog,
+        "post_quantum_receipts_active": pq_receipts_active,
+        "federated_constellations": fed_networks,
         "geographic_proof_note": "Inference TEE attestation and production multi-cloud geographic proof are strictly separated; SoftwareDev diagnostic nodes and the prover itself are NEVER counted toward geographic proof.",
         "diagnostic_anchor_rtts": diag_rtts,
         "limits": {
@@ -613,6 +647,7 @@ async fn chat_completions_handler(
     );
 
     let pog_bundle = state.latest_pog_bundle.read().unwrap().clone();
+    let federated_submissions = state.latest_federated_submissions.read().unwrap().clone();
     let diag_rtts = state.diagnostic_rtts.read().unwrap().clone();
     let tls_binding = tls_session.next_binding();
 
@@ -646,6 +681,7 @@ async fn chat_completions_handler(
         receipt,
         hardware_quote: hw_quote,
         pog_proof_bundle: pog_bundle,
+        federated_pog_submissions: federated_submissions,
         diagnostic_anchor_rtts: diag_rtts,
         google_jwks_json: None,
         client_observed: None,
@@ -744,7 +780,7 @@ async fn main() -> Result<()> {
     );
     info!("Pinned CPU LLM loaded and SHA-256 verified");
 
-    // 4. Load anchor grid for out-of-band PoG probing & diagnostic RTT observations.
+    // 4. Load anchor grid & verify any pinned federated partner signed registries at startup!
     let grid = match std::fs::read_to_string(&args.grid_path) {
         Ok(s) => AnchorGrid::from_json_str(&s)?,
         Err(e) => {
@@ -757,6 +793,26 @@ async fn main() -> Result<()> {
             }
         }
     };
+    let mut partner_grids: Vec<(String, AnchorGrid)> = Vec::new();
+    let now_boot = Utc::now().timestamp().max(0) as u64;
+    for spec in &args.federated_registry {
+        let Some((path_str, root_pk)) = spec.rsplit_once(':') else {
+            bail!("invalid --federated-registry {spec:?}: expected `<PATH>:<PINNED_ROOT_PK_HEX>`");
+        };
+        let raw = std::fs::read_to_string(path_str)?;
+        let reg: SignedNetworkRegistry = serde_json::from_str(&raw)?;
+        reg.verify(Some(root_pk.trim()), now_boot)?;
+        info!(
+            network_id = %reg.network_id,
+            operator = %reg.operator_name,
+            anchors = reg.grid.anchors.len(),
+            "Verified independent federated constellation registry against pinned root key"
+        );
+        partner_grids.push((reg.network_id, reg.grid));
+    }
+
+    // Generate ephemeral NIST FIPS 204 ML-DSA-65 keypair in enclave RAM for Phase 1 v3 hybrid PQ handshakes!
+    let pq_keypair = MlDsa65Keypair::generate()?;
 
     let cert_resolver = Arc::new(EnclaveCertResolver::new());
     // Install immediate temporary in-RAM cert so TLS listener binds right away; ACME replaces it in ~5s!
@@ -776,23 +832,30 @@ async fn main() -> Result<()> {
         receipts: RwLock::new(ReceiptStore::new()),
         latest_hw_quote: RwLock::new(initial_quote),
         latest_pog_bundle: RwLock::new(None),
+        latest_federated_submissions: RwLock::new(Vec::new()),
         diagnostic_rtts: RwLock::new(Vec::new()),
         acme_last_status: RwLock::new("initializing".into()),
     });
 
-    // 5. Background out-of-band PoG refresh loop (uses SAME enclave Ed25519 key; separates prod vs diagnostic).
+    // 5. Background out-of-band PoG refresh loop (uses SAME enclave Ed25519 + ML-DSA-65 keys across
+    //    both primary and independent federated constellations!).
     let pog_state = Arc::clone(&state);
+    let primary_net_id = args.primary_network_id.clone();
     let claimed_target = LatLon::new(args.claimed_lat, args.claimed_lon);
     tokio::spawn(async move {
         loop {
             let res = run_out_of_band_pog_refresh(
+                &primary_net_id,
                 &grid,
+                &partner_grids,
                 &pog_state.keypair,
+                &pq_keypair,
                 pog_state.tee_provider.as_ref(),
                 claimed_target,
             )
             .await;
             *pog_state.latest_pog_bundle.write().unwrap() = res.production_bundle;
+            *pog_state.latest_federated_submissions.write().unwrap() = res.federated_submissions;
             *pog_state.diagnostic_rtts.write().unwrap() = res.diagnostic_observations;
             tokio::time::sleep(Duration::from_secs(600)).await;
         }
@@ -902,6 +965,7 @@ mod tests {
             receipts: RwLock::new(ReceiptStore::new()),
             latest_hw_quote: RwLock::new(init_q),
             latest_pog_bundle: RwLock::new(None),
+            latest_federated_submissions: RwLock::new(Vec::new()),
             diagnostic_rtts: RwLock::new(Vec::new()),
             acme_last_status: RwLock::new("test".into()),
         });

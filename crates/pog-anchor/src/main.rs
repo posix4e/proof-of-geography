@@ -904,6 +904,27 @@ fn run_nitro_enclave_vsock_server(_state: Arc<AnchorState>, _port: u32) -> Resul
 /// `40000-40999` while forwarding all attestation, challenge, and signing RPCs over `AF_VSOCK`
 /// to the isolated Nitro Enclave (the parent host holds ZERO signing or session keys!).
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn resolve_relay_endorsement(
+    mem: &RwLock<Option<AnchorEndorsement>>,
+    ep: &std::path::Path,
+    aid: &str,
+    pk: &str,
+    pq_pk: Option<&str>,
+    root: Option<&str>,
+    root_pq: Option<&str>,
+    now: u64,
+) -> (Option<AnchorEndorsement>, &'static str) {
+    if let Some(ref cert) = *mem.read().unwrap_or_else(|e| e.into_inner()) {
+        let (ok_c, st) = validate_endorsement_cert(cert.clone(), aid, pk, pq_pk, root, root_pq, now);
+        if ok_c.is_some() {
+            return (ok_c, st);
+        }
+    }
+    load_verified_endorsement_with_pq(ep, aid, pk, pq_pk, root, root_pq, now)
+}
+
+#[cfg(target_os = "linux")]
 async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
     let enclave_port = args.enclave_vsock_port;
     let endorsement_path = args
@@ -913,6 +934,9 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
     let operator_root_pk_hex = args
         .operator_root_pk_hex
         .or_else(|| std::env::var("POG_ROOT_PUBLIC_KEY_HEX").ok());
+    let operator_root_pq_pk_hex = args
+        .operator_root_pq_pk_hex
+        .or_else(|| std::env::var("POG_ROOT_PQ_PUBLIC_KEY_HEX").ok());
     let anchor_id = args.anchor_id.clone();
 
     info!(
@@ -921,18 +945,35 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
         enclave_port,
         tcp = %args.tcp_listen,
         http = %args.http_info_listen,
+        pq_root_pinned = operator_root_pq_pk_hex.is_some(),
         "Starting UNTRUSTED parent EC2 host vsock relay for AWS Nitro Enclave"
     );
 
-    // Spawn HTTP /info proxy forwarding to enclave over vsock and attaching verified host-side endorsement
-    // ONLY if endorsement strictly matches the enclave's live public_key_hex!
+    // Spawn HTTP /info, /attest & zero-SSH POST /endorsement proxy forwarding to enclave over vsock
+    // and attaching verified endorsement ONLY if it strictly matches the enclave's live Ed25519 + ML-DSA-65 keys!
     let info_listen = args.http_info_listen;
     let info_cache: Arc<RwLock<Option<CachedInfo>>> = Arc::new(RwLock::new(None));
+    let in_mem_endorse: Arc<RwLock<Option<AnchorEndorsement>>> = Arc::new(RwLock::new(None));
+
     let info_cache_c = Arc::clone(&info_cache);
+    let mem_info = Arc::clone(&in_mem_endorse);
     let ep_c = endorsement_path.clone();
     let root_c = operator_root_pk_hex.clone();
+    let root_pq_c = operator_root_pq_pk_hex.clone();
     let aid_c = anchor_id.clone();
+
+    let mem_att = Arc::clone(&in_mem_endorse);
+    let ep_att = endorsement_path.clone();
+    let root_att = operator_root_pk_hex.clone();
+    let root_pq_att = operator_root_pq_pk_hex.clone();
     let aid_att = anchor_id.clone();
+
+    let info_cache_post = Arc::clone(&info_cache);
+    let mem_post = Arc::clone(&in_mem_endorse);
+    let root_post = operator_root_pk_hex.clone();
+    let root_pq_post = operator_root_pq_pk_hex.clone();
+    let aid_post = anchor_id.clone();
+
     tokio::spawn(async move {
         let app = Router::new()
             .route(
@@ -943,8 +984,10 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
                 "/info",
                 get(move || {
                     let cache = Arc::clone(&info_cache_c);
+                    let mem = Arc::clone(&mem_info);
                     let ep = ep_c.clone();
                     let root = root_c.clone();
+                    let root_pq = root_pq_c.clone();
                     let aid = aid_c.clone();
                     async move {
                         {
@@ -966,11 +1009,19 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
                             })?;
                             match read_vsock_frame::<_, EnclaveToHostMsg>(&mut vs)? {
                                 EnclaveToHostMsg::InfoResponse { mut payload } => {
-                                    // Attach parent-host `/etc/pog/endorsement.json` ONLY if it strictly matches
-                                    // the enclave's attested live `public_key_hex` (rejects stale certs on restart!).
                                     if let Some(pk) = payload.get("public_key_hex").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                                        let pq_pk = payload.get("pq_public_key_hex").and_then(|v| v.as_str()).map(|s| s.to_string());
                                         let now = Utc::now().timestamp().max(0) as u64;
-                                        let (cert, status) = load_verified_endorsement(&ep, &aid, &pk, root.as_deref(), now);
+                                        let (cert, status) = resolve_relay_endorsement(
+                                            &mem,
+                                            &ep,
+                                            &aid,
+                                            &pk,
+                                            pq_pk.as_deref(),
+                                            root.as_deref(),
+                                            root_pq.as_deref(),
+                                            now,
+                                        );
                                         payload["operator_endorsement"] = serde_json::to_value(cert).unwrap_or(serde_json::Value::Null);
                                         payload["endorsement_status"] = serde_json::json!(status);
                                     }
@@ -993,46 +1044,137 @@ async fn run_nitro_host_relay(args: Args, enclave_cid: u32) -> Result<()> {
             )
             .route(
                 "/attest",
-                get({
-                    let ep = endorsement_path.clone();
-                    let root = operator_root_pk_hex.clone();
+                get(move |Query(q): Query<AttestQuery>| {
+                    let mem = Arc::clone(&mem_att);
+                    let ep = ep_att.clone();
+                    let root = root_att.clone();
+                    let root_pq = root_pq_att.clone();
                     let aid = aid_att.clone();
-                    move |Query(q): Query<AttestQuery>| {
-                        let ep = ep.clone();
-                        let root = root.clone();
-                        let aid = aid.clone();
-                        async move {
-                            if parse_caller_nonce_hex(&q.nonce).is_err() {
-                                return Err(StatusCode::BAD_REQUEST);
-                            }
-                            let nonce_hex = q.nonce.trim().to_string();
-                            let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-                                let mut vs = pog_proto::vsock::connect_nitro_vsock(enclave_cid, enclave_port)?;
-                                vs.set_read_timeout(Some(Duration::from_secs(5)))?;
-                                vs.set_write_timeout(Some(Duration::from_secs(5)))?;
-                                write_vsock_frame(&mut vs, &HostToEnclaveMsg::AttestFresh {
-                                    caller_nonce_hex: nonce_hex,
-                                    anchor_id: Some(aid.clone()),
-                                })?;
-                                match read_vsock_frame::<_, EnclaveToHostMsg>(&mut vs)? {
-                                    EnclaveToHostMsg::AttestResponse { mut payload } => {
-                                        if let Some(pk) = payload.get("public_key_hex").and_then(|v| v.as_str()).map(|s| s.to_string()) {
-                                            let now = Utc::now().timestamp().max(0) as u64;
-                                            let (cert, status) = load_verified_endorsement(&ep, &aid, &pk, root.as_deref(), now);
-                                            payload["operator_endorsement"] = serde_json::to_value(cert).unwrap_or(serde_json::Value::Null);
-                                            payload["endorsement_status"] = serde_json::json!(status);
-                                        }
-                                        Ok(payload)
-                                    }
-                                    EnclaveToHostMsg::Error { message } => anyhow::bail!(message),
-                                    _ => anyhow::bail!("unexpected enclave attest response"),
-                                }
-                            })
-                            .await
-                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                            .map_err(|_| StatusCode::BAD_GATEWAY)?;
-                            Ok::<_, StatusCode>(Json(res))
+                    async move {
+                        if parse_caller_nonce_hex(&q.nonce).is_err() {
+                            return Err(StatusCode::BAD_REQUEST);
                         }
+                        let nonce_hex = q.nonce.trim().to_string();
+                        let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                            let mut vs = pog_proto::vsock::connect_nitro_vsock(enclave_cid, enclave_port)?;
+                            vs.set_read_timeout(Some(Duration::from_secs(5)))?;
+                            vs.set_write_timeout(Some(Duration::from_secs(5)))?;
+                            write_vsock_frame(&mut vs, &HostToEnclaveMsg::AttestFresh {
+                                caller_nonce_hex: nonce_hex,
+                                anchor_id: Some(aid.clone()),
+                            })?;
+                            match read_vsock_frame::<_, EnclaveToHostMsg>(&mut vs)? {
+                                EnclaveToHostMsg::AttestResponse { mut payload } => {
+                                    if let Some(pk) = payload.get("public_key_hex").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                                        let pq_pk = payload.get("pq_public_key_hex").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                        let now = Utc::now().timestamp().max(0) as u64;
+                                        let (cert, status) = resolve_relay_endorsement(
+                                            &mem,
+                                            &ep,
+                                            &aid,
+                                            &pk,
+                                            pq_pk.as_deref(),
+                                            root.as_deref(),
+                                            root_pq.as_deref(),
+                                            now,
+                                        );
+                                        payload["operator_endorsement"] = serde_json::to_value(cert).unwrap_or(serde_json::Value::Null);
+                                        payload["endorsement_status"] = serde_json::json!(status);
+                                    }
+                                    Ok(payload)
+                                }
+                                EnclaveToHostMsg::Error { message } => anyhow::bail!(message),
+                                _ => anyhow::bail!("unexpected enclave attest response"),
+                            }
+                        })
+                        .await
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                        Ok::<_, StatusCode>(Json(res))
+                    }
+                }),
+            )
+            .route(
+                "/endorsement",
+                post(move |body: Bytes| {
+                    let cache = Arc::clone(&info_cache_post);
+                    let mem = Arc::clone(&mem_post);
+                    let root = root_post.clone();
+                    let root_pq = root_pq_post.clone();
+                    let aid = aid_post.clone();
+                    async move {
+                        if body.len() > MAX_ENDORSEMENT_BYTES {
+                            return Err((
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                Json(serde_json::json!({ "error": format!("endorsement exceeds {MAX_ENDORSEMENT_BYTES} bytes") })),
+                            ));
+                        }
+                        let Some(root_pk) = root.as_deref() else {
+                            return Err((
+                                StatusCode::FORBIDDEN,
+                                Json(serde_json::json!({ "error": "operator_root_pk_hex not pinned on relay" })),
+                            ));
+                        };
+                        let cert: AnchorEndorsement = serde_json::from_slice(&body).map_err(|e| {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": format!("invalid AnchorEndorsement JSON: {e}") })),
+                            )
+                        })?;
+                        let aid_q = aid.clone();
+                        let (live_pk, live_pq_pk) = tokio::task::spawn_blocking(move || -> Result<(String, Option<String>)> {
+                            let mut vs = pog_proto::vsock::connect_nitro_vsock(enclave_cid, enclave_port)?;
+                            vs.set_read_timeout(Some(Duration::from_secs(5)))?;
+                            vs.set_write_timeout(Some(Duration::from_secs(5)))?;
+                            write_vsock_frame(&mut vs, &HostToEnclaveMsg::GetInfo {
+                                bootstrap_nonce: format!("endorse-check-{}", Utc::now().timestamp()),
+                                anchor_id: Some(aid_q),
+                            })?;
+                            match read_vsock_frame::<_, EnclaveToHostMsg>(&mut vs)? {
+                                EnclaveToHostMsg::InfoResponse { payload } => {
+                                    let pk = payload
+                                        .get("public_key_hex")
+                                        .and_then(|v| v.as_str())
+                                        .ok_or_else(|| anyhow::anyhow!("enclave /info missing public_key_hex"))?
+                                        .to_string();
+                                    let pq = payload
+                                        .get("pq_public_key_hex")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string());
+                                    Ok((pk, pq))
+                                }
+                                EnclaveToHostMsg::Error { message } => anyhow::bail!(message),
+                                _ => anyhow::bail!("unexpected enclave response"),
+                            }
+                        })
+                        .await
+                        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "vsock task failed" }))))?
+                        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": format!("enclave query failed: {e}") }))))?;
+
+                        let now = Utc::now().timestamp().max(0) as u64;
+                        let (verified_opt, status) = validate_endorsement_cert(
+                            cert,
+                            &aid,
+                            &live_pk,
+                            live_pq_pk.as_deref(),
+                            Some(root_pk),
+                            root_pq.as_deref(),
+                            now,
+                        );
+                        let Some(verified_cert) = verified_opt else {
+                            return Err((
+                                StatusCode::FORBIDDEN,
+                                Json(serde_json::json!({ "error": format!("endorsement rejected: {status}") })),
+                            ));
+                        };
+                        *mem.write().unwrap_or_else(|e| e.into_inner()) = Some(verified_cert);
+                        *cache.write().unwrap_or_else(|e| e.into_inner()) = None;
+                        Ok::<_, (StatusCode, Json<serde_json::Value>)>(Json(serde_json::json!({
+                            "status": "endorsed",
+                            "anchor_id": aid,
+                            "public_key_hex": live_pk,
+                            "pq_public_key_hex": live_pq_pk,
+                        })))
                     }
                 }),
             );

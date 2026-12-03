@@ -11,9 +11,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
 use pog_proto::{
     verify_cpu_inference_evidence, AnchorGrid, ClientObservedEvidence,
-    ConfidentialCpuEvidenceBundle, CpuInferenceVerificationPolicy, HTTP_HEADER_POG_CLIENT_NONCE,
-    HTTP_HEADER_POG_COMMITMENT_SALT, HTTP_HEADER_POG_RECEIPT_ID, PINNED_MODEL_ID,
-    TLS_EXPORTER_LABEL,
+    ConfidentialCpuEvidenceBundle, CpuInferenceVerificationPolicy, SignedNetworkRegistry,
+    TrustedNetwork, HTTP_HEADER_POG_CLIENT_NONCE, HTTP_HEADER_POG_COMMITMENT_SALT,
+    HTTP_HEADER_POG_RECEIPT_ID, PINNED_MODEL_ID, TLS_EXPORTER_LABEL,
 };
 use pog_tee::{AttestationPolicy, GCP_CS_JWKS_URI};
 use rand::RngCore;
@@ -34,20 +34,48 @@ pub struct DemoClientArgs {
     pub max_tokens: usize,
     pub temperature: f64,
     pub grid_path: PathBuf,
+    pub federated_registries: Vec<String>,
+    pub min_networks: usize,
     pub expected_image_digest: Vec<String>,
     pub out_evidence: Option<PathBuf>,
     pub require_geo_quorum: bool,
     pub require_pq_tls: bool,
+    pub require_pq: bool,
 }
 
 pub struct VerifyLlmEvidenceArgs {
     pub evidence_json: PathBuf,
     pub grid_path: PathBuf,
+    pub federated_registries: Vec<String>,
+    pub min_networks: usize,
     pub jwks_file: Option<PathBuf>,
     pub expected_image_digest: Vec<String>,
     pub expected_audience: String,
     pub require_geo_quorum: bool,
+    pub require_pq: bool,
     pub allow_dev_tee: bool,
+}
+
+fn parse_trusted_networks(specs: &[String]) -> Result<Vec<TrustedNetwork>> {
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let (path_str, root_pk) = spec.rsplit_once(':').ok_or_else(|| {
+            anyhow!(
+                "invalid --federated-registry {spec:?}: expected `<SIGNED_REGISTRY_PATH>:<PINNED_ROOT_PK_HEX>`"
+            )
+        })?;
+        let signed: SignedNetworkRegistry = serde_json::from_str(
+            &std::fs::read_to_string(path_str)
+                .with_context(|| format!("failed reading federated registry {path_str}"))?,
+        )?;
+        out.push(TrustedNetwork {
+            network_id: signed.network_id.clone(),
+            pinned_root_public_key_hex: root_pk.trim().to_string(),
+            pinned_root_pq_public_key_hex: None,
+            signed_registry: signed,
+        });
+    }
+    Ok(out)
 }
 
 struct TlsExchangeResult {
@@ -300,8 +328,11 @@ pub async fn run_demo_client(args: DemoClientArgs) -> Result<()> {
         std::fs::write(out_path, serde_json::to_string_pretty(&evidence)?)?;
     }
 
-    let policy =
+    let mut policy =
         CpuInferenceVerificationPolicy::production(args.expected_image_digest, google_jwks_json);
+    policy.geo_policy.require_post_quantum = args.require_pq;
+    policy.trusted_networks = parse_trusted_networks(&args.federated_registries)?;
+    policy.min_independent_networks = args.min_networks;
     let report = verify_cpu_inference_evidence(&evidence, &client_observed, &grid, &policy, now)?;
 
     let completion_val: serde_json::Value = serde_json::from_str(&raw_resp_str)?;
@@ -338,8 +369,14 @@ pub async fn run_demo_client(args: DemoClientArgs) -> Result<()> {
     if !report.inference_tee_verified {
         std::process::exit(1);
     }
-    if args.require_geo_quorum && !report.geographic_proof_verified {
+    if (args.require_geo_quorum || args.require_pq || args.min_networks >= 2)
+        && !report.geographic_proof_verified
+    {
         std::process::exit(2);
+    }
+    if args.require_pq && !report.post_quantum_receipts_verified {
+        eprintln!("FAIL-CLOSED: --require-pq set, but primary PoG receipts were not hybrid post-quantum");
+        std::process::exit(4);
     }
     Ok(())
 }
@@ -361,6 +398,9 @@ pub fn run_verify_llm_evidence(args: VerifyLlmEvidenceArgs) -> Result<()> {
 
     let mut policy =
         CpuInferenceVerificationPolicy::production(args.expected_image_digest, jwks_json);
+    policy.geo_policy.require_post_quantum = args.require_pq;
+    policy.trusted_networks = parse_trusted_networks(&args.federated_registries)?;
+    policy.min_independent_networks = args.min_networks;
     policy.expected_oidc_audience = args.expected_audience.clone();
     policy.geo_policy.tee_policy.expected_gcp_cs_audience = Some(args.expected_audience);
     if args.allow_dev_tee {
@@ -382,8 +422,13 @@ pub fn run_verify_llm_evidence(args: VerifyLlmEvidenceArgs) -> Result<()> {
     if !report.inference_tee_verified {
         std::process::exit(1);
     }
-    if args.require_geo_quorum && !report.geographic_proof_verified {
+    if (args.require_geo_quorum || args.require_pq || args.min_networks >= 2)
+        && !report.geographic_proof_verified
+    {
         std::process::exit(2);
+    }
+    if args.require_pq && !report.post_quantum_receipts_verified {
+        std::process::exit(4);
     }
     Ok(())
 }

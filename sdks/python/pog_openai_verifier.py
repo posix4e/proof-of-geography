@@ -423,6 +423,8 @@ class PogVerifyingTransport(httpx.BaseTransport):
     expected_image_digest: Optional[str] = None
     expected_audience: str = LLM_DEMO_AUDIENCE
     anchor_grid: Optional[Union[Dict[str, Any], str, Path]] = None
+    federated_registries: Optional[List[Tuple[Union[Dict[str, Any], str, Path], str]]] = None
+    min_independent_networks: int = 0
     strict: bool = True
     verify_tls: bool = True
     require_pq_tls: bool = False
@@ -434,6 +436,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
     last_evidence: Optional[Dict[str, Any]] = field(default=None, init=False)
     _cached_jwks: Optional[Dict[str, Any]] = field(default=None, init=False)
     _loaded_grid: Optional[Dict[str, Any]] = field(default=None, init=False)
+    _loaded_trusted_networks: Optional[List[Tuple[Dict[str, Any], str]]] = field(default=None, init=False)
 
     def _get_anchor_grid(self) -> Optional[Dict[str, Any]]:
         if self.anchor_grid is None:
@@ -444,6 +447,17 @@ class PogVerifyingTransport(httpx.BaseTransport):
             else:
                 self._loaded_grid = json.loads(Path(self.anchor_grid).read_text(encoding="utf-8"))
         return self._loaded_grid
+
+    def _get_trusted_networks(self) -> List[Tuple[Dict[str, Any], str]]:
+        if not self.federated_registries:
+            return []
+        if self._loaded_trusted_networks is None:
+            loaded: List[Tuple[Dict[str, Any], str]] = []
+            for reg_src, pinned_pk in self.federated_registries:
+                reg = reg_src if isinstance(reg_src, dict) else json.loads(Path(reg_src).read_text(encoding="utf-8"))
+                loaded.append((reg, pinned_pk.strip()))
+            self._loaded_trusted_networks = loaded
+        return self._loaded_trusted_networks
 
     def _get_google_jwks(self) -> Dict[str, Any]:
         if self._cached_jwks is None:
@@ -535,10 +549,12 @@ class PogVerifyingTransport(httpx.BaseTransport):
                 raise PogVerificationError(
                     f"Post-quantum hybrid TLS 1.3 (X25519MLKEM768) required, negotiated {tls_group!r}"
                 )
-            if self.require_geo_quorum and not report["geographic_proof_verified"]:
+            if (self.require_geo_quorum or self.require_post_quantum or self.min_independent_networks >= 2) and not report["geographic_proof_verified"]:
                 raise PogVerificationError(
                     f"Production multi-cloud geographic quorum required and failed: {report['geographic_failure_reasons']}"
                 )
+            if self.require_post_quantum and not report["post_quantum_receipts_verified"]:
+                raise PogVerificationError("Hybrid post-quantum PoG receipts required and not verified")
 
         return httpx.Response(
             status_code=status,
@@ -664,6 +680,9 @@ class PogVerifyingTransport(httpx.BaseTransport):
         distinct_clouds = 0
         distinct_countries = 0
         post_quantum_receipts_verified = False
+        verified_independent_networks = 0
+        distinct_operators_verified: List[str] = []
+        federated_report: Optional[Dict[str, Any]] = None
         grid = self._get_anchor_grid()
         if pog_bundle is None:
             geo_failures.append(
@@ -675,9 +694,9 @@ class PogVerifyingTransport(httpx.BaseTransport):
             )
         else:
             try:
-                from pog_verifier import VerificationPolicy, verify_proof
+                from pog_verifier import TrustedNetwork, VerificationPolicy, verify_federated_proof, verify_proof
             except ImportError:
-                from .pog_verifier import VerificationPolicy, verify_proof
+                from .pog_verifier import TrustedNetwork, VerificationPolicy, verify_federated_proof, verify_proof
 
             # Bind attached PoG bundle strictly to THIS enclave's attested key & receipt commitment!
             b_pk = str((pog_bundle.get("prover_quote") or {}).get("public_key_hex") or "").lower()
@@ -719,9 +738,66 @@ class PogVerifyingTransport(httpx.BaseTransport):
                 if geo_rep.overall_valid and (geo_rep.hardware_attested or self.allow_dev_tee_local_test):
                     geo_verified = True
                     geo_status = "verified_production_hardware_quorum"
+                    verified_independent_networks = 1
                 else:
                     geo_status = geo_rep.proof_status
                     geo_failures.extend(geo_rep.failure_reasons)
+
+            # Optional multi-operator federated quorum verification (e.g. proofofgeography.com + pog.easyenclave.com)
+            trusted_raw = self._get_trusted_networks()
+            require_fed = self.min_independent_networks >= 2
+            if trusted_raw or require_fed:
+                trusted_nets = [
+                    TrustedNetwork(
+                        network_id=str(reg["network_id"]),
+                        pinned_root_public_key_hex=pinned_pk,
+                        signed_registry=reg,
+                    )
+                    for reg, pinned_pk in trusted_raw
+                ]
+                raw_subs = evidence.get("federated_pog_submissions") or []
+                bound_subs: List[Dict[str, Any]] = []
+                for sub in raw_subs:
+                    s_net = str(sub.get("network_id") or "")
+                    s_bundle = sub.get("bundle") or {}
+                    s_pk = str((s_bundle.get("prover_quote") or {}).get("public_key_hex") or "").lower()
+                    s_ep = str(s_bundle.get("epoch_challenge_hex") or "").lower()
+                    if s_pk != prover_pk_hex:
+                        geo_failures.append(f"federated submission {s_net!r} prover key mismatch (split-TEE rejected)")
+                    elif not r_epoch or s_ep != r_epoch:
+                        geo_failures.append(f"federated submission {s_net!r} epoch mismatch")
+                    else:
+                        bound_subs.append(sub)
+                fed_pol = VerificationPolicy(
+                    allow_software_dev=self.allow_dev_tee_local_test,
+                    max_byzantine=1,
+                    min_anchors=4,
+                    min_cloud_providers=2,
+                    enforce_tier="vacuum",
+                    require_post_quantum=False,
+                )
+                req_nets = max(1, self.min_independent_networks)
+                fed_rep = verify_federated_proof(bound_subs, trusted_nets, fed_pol, min_independent_networks=req_nets, now_unix_s=now_s)
+                verified_independent_networks = fed_rep.valid_independent_networks
+                distinct_operators_verified = list(fed_rep.distinct_operators_verified)
+                federated_report = {
+                    "overall_valid": fed_rep.overall_valid,
+                    "required_independent_networks": fed_rep.required_independent_networks,
+                    "valid_independent_networks": fed_rep.valid_independent_networks,
+                    "distinct_operators_verified": distinct_operators_verified,
+                    "consensus_tier1a_vacuum_km": fed_rep.consensus_tier1a_vacuum_km,
+                    "failure_reasons": list(fed_rep.failure_reasons),
+                }
+                if fed_rep.consensus_tier1a_vacuum_km is not None:
+                    proven_vac_km = (
+                        fed_rep.consensus_tier1a_vacuum_km
+                        if proven_vac_km is None
+                        else min(proven_vac_km, fed_rep.consensus_tier1a_vacuum_km)
+                    )
+                if require_fed and (not fed_rep.overall_valid or fed_rep.valid_independent_networks < req_nets):
+                    geo_verified = False
+                    geo_status = "insufficient_production_hardware_anchors"
+                    geo_failures.extend(fed_rep.failure_reasons)
 
         tls_pq_hybrid = _is_pq_hybrid_group(tls_group)
         return {
@@ -734,6 +810,9 @@ class PogVerifyingTransport(httpx.BaseTransport):
             "distinct_clouds": distinct_clouds,
             "distinct_countries": distinct_countries,
             "post_quantum_receipts_verified": post_quantum_receipts_verified,
+            "verified_independent_networks": verified_independent_networks,
+            "distinct_operators_verified": distinct_operators_verified,
+            "federated_report": federated_report,
             "hardware_tee_verified": hw_ok,
             "tls_channel_binding_verified": tls_ok,
             "tls_key_exchange_group": tls_group,
@@ -758,6 +837,8 @@ class PogVerifiedHttpClient(httpx.Client):
         self,
         expected_image_digest: Optional[str] = None,
         anchor_grid: Optional[Union[Dict[str, Any], str, Path]] = None,
+        federated_registries: Optional[List[Tuple[Union[Dict[str, Any], str, Path], str]]] = None,
+        min_independent_networks: int = 0,
         strict: bool = True,
         verify_tls: bool = True,
         require_pq_tls: bool = False,
@@ -769,6 +850,8 @@ class PogVerifiedHttpClient(httpx.Client):
         self._pog_transport = PogVerifyingTransport(
             expected_image_digest=expected_image_digest,
             anchor_grid=anchor_grid,
+            federated_registries=federated_registries,
+            min_independent_networks=min_independent_networks,
             strict=strict,
             verify_tls=verify_tls,
             require_pq_tls=require_pq_tls,
