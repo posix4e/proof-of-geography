@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ._ed25519 import verify_ed25519
+from ._mldsa65 import ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN, POG_ML_DSA_65_CONTEXT, verify_ml_dsa_65
 
 EARTH_RADIUS_KM = 6371.0088
 WGS84_MIN_CURVATURE_RADIUS_KM = 6335.439327
@@ -583,18 +584,13 @@ def verify_proof(
                 unverified_receipts.append(UnverifiedReceipt(aid, msg))
                 failures.append(msg)
                 continue
-            if pol.verify_ml_dsa_65 is not None:
-                if not pol.verify_ml_dsa_65(str(anchor_pq_pk), receipt_hybrid_pq_signing_digest(r), str(pq_sig)):
-                    msg = f"invalid ML-DSA-65 signature on hybrid receipt from {aid}"
-                    unverified_receipts.append(UnverifiedReceipt(aid, msg))
-                    failures.append(msg)
-                    continue
-                receipt_pq_ok = kem_alg == KEM_ALG_X25519_ML_KEM_768
-            elif pol.require_post_quantum:
-                msg = f"hybrid ed25519+ml-dsa-65 receipt from {aid} requires verify_ml_dsa_65 hook under require_post_quantum"
+            ml_dsa_verify = pol.verify_ml_dsa_65 or verify_ml_dsa_65
+            if not ml_dsa_verify(str(anchor_pq_pk), receipt_hybrid_pq_signing_digest(r), str(pq_sig)):
+                msg = f"invalid ML-DSA-65 signature on hybrid receipt from {aid}"
                 unverified_receipts.append(UnverifiedReceipt(aid, msg))
                 failures.append(msg)
                 continue
+            receipt_pq_ok = kem_alg == KEM_ALG_X25519_ML_KEM_768
         if not receipt_pq_ok:
             all_receipts_pq_verified = False
         if r["prover_pk_hex"] != q["public_key_hex"] or r["epoch_challenge_hex"] != bundle["epoch_challenge_hex"]:
@@ -775,6 +771,8 @@ def verify_coarse_jurisdiction_lease(
     require_hardware_attested: bool = True,
     now_unix_s: int | None = None,
     elapsed_monotonic_seconds: int | None = None,
+    pinned_issuer_pq_public_key_hex: str | None = None,
+    require_post_quantum: bool = False,
 ) -> tuple[bool, str | None]:
     lease = decode_lease_header(lease_or_header) if isinstance(lease_or_header, str) else lease_or_header
     now = int(time.time()) if now_unix_s is None else now_unix_s
@@ -790,12 +788,20 @@ def verify_coarse_jurisdiction_lease(
     )
     if not ok:
         return False, "lease signature invalid"
-    if sig_alg == SIG_ALG_ED25519 and lease.get("issuer_pq_signature_hex"):
-        return False, "unexpected issuer_pq_signature_hex on ed25519 lease"
-    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
-        not lease.get("issuer_pq_public_key_hex") or not lease.get("issuer_pq_signature_hex")
-    ):
-        return False, "hybrid ed25519+ml-dsa-65 lease missing PQ key or signature"
+    if sig_alg == SIG_ALG_ED25519:
+        if lease.get("issuer_pq_signature_hex"):
+            return False, "unexpected issuer_pq_signature_hex on ed25519 lease"
+        if require_post_quantum:
+            return False, "post-quantum policy requires hybrid ed25519+ml-dsa-65 lease"
+    else:
+        pq_pk = lease.get("issuer_pq_public_key_hex")
+        pq_sig = lease.get("issuer_pq_signature_hex")
+        if not pq_pk or not pq_sig:
+            return False, "hybrid ed25519+ml-dsa-65 lease missing PQ key or signature"
+        if pinned_issuer_pq_public_key_hex and str(pq_pk).lower() != pinned_issuer_pq_public_key_hex.lower():
+            return False, "lease issuer_pq_public_key_hex does not match pinned PQ issuer key"
+        if not verify_ml_dsa_65(str(pq_pk), coarse_jurisdiction_lease_hybrid_pq_digest(lease), str(pq_sig)):
+            return False, "lease ML-DSA-65 hybrid signature invalid"
     if require_hardware_attested and not lease.get("hardware_attested"):
         return False, "lease is not backed by hardware-attested TEE proof"
     if expected_prover_pk_hex and str(lease["prover_pk_hex"]).lower() != expected_prover_pk_hex.lower():
@@ -886,6 +892,8 @@ def verify_anchor_endorsement(
     cert: dict[str, Any],
     pinned_root_public_key_hex: str,
     now_unix_s: int | None = None,
+    pinned_root_pq_public_key_hex: str | None = None,
+    require_post_quantum: bool = False,
 ) -> tuple[bool, str | None]:
     now = int(time.time()) if now_unix_s is None else now_unix_s
     sig_alg = normalize_sig_alg(cert.get("sig_alg"))
@@ -902,12 +910,20 @@ def verify_anchor_endorsement(
     )
     if not ok:
         return False, f"invalid endorsement signature for anchor {cert['anchor_id']}"
-    if sig_alg == SIG_ALG_ED25519 and cert.get("root_pq_signature_hex"):
-        return False, f"unexpected root_pq_signature_hex on ed25519 endorsement for {cert['anchor_id']}"
-    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
-        not cert.get("root_pq_public_key_hex") or not cert.get("root_pq_signature_hex")
-    ):
-        return False, f"hybrid endorsement for {cert['anchor_id']} missing PQ key or signature"
+    if sig_alg == SIG_ALG_ED25519:
+        if cert.get("root_pq_signature_hex"):
+            return False, f"unexpected root_pq_signature_hex on ed25519 endorsement for {cert['anchor_id']}"
+        if require_post_quantum:
+            return False, f"endorsement for {cert['anchor_id']} is classical ed25519; hybrid ed25519+ml-dsa-65 required"
+    else:
+        pq_pk = cert.get("root_pq_public_key_hex")
+        pq_sig = cert.get("root_pq_signature_hex")
+        if not pq_pk or not pq_sig:
+            return False, f"hybrid endorsement for {cert['anchor_id']} missing PQ key or signature"
+        if pinned_root_pq_public_key_hex and str(pq_pk).lower() != pinned_root_pq_public_key_hex.lower():
+            return False, f"endorsement root PQ key mismatch for anchor {cert['anchor_id']}"
+        if not verify_ml_dsa_65(str(pq_pk), anchor_endorsement_hybrid_pq_digest(cert), str(pq_sig)):
+            return False, f"invalid operator ML-DSA-65 endorsement signature for anchor {cert['anchor_id']}"
     return True, None
 
 
@@ -964,6 +980,8 @@ def verify_signed_registry(
     reg: dict[str, Any],
     pinned_root_public_key_hex: str | None = None,
     now_unix_s: int | None = None,
+    pinned_root_pq_public_key_hex: str | None = None,
+    require_post_quantum: bool = False,
 ) -> tuple[bool, str | None]:
     now = int(time.time()) if now_unix_s is None else now_unix_s
     sig_alg = normalize_sig_alg(reg.get("sig_alg"))
@@ -980,12 +998,20 @@ def verify_signed_registry(
     )
     if not ok:
         return False, f"invalid operator Ed25519 signature on network {reg['network_id']}"
-    if sig_alg == SIG_ALG_ED25519 and reg.get("operator_pq_signature_hex"):
-        return False, f"unexpected operator_pq_signature_hex on ed25519 registry {reg['network_id']}"
-    if sig_alg == SIG_ALG_ED25519_ML_DSA_65 and (
-        not reg.get("root_pq_public_key_hex") or not reg.get("operator_pq_signature_hex")
-    ):
-        return False, f"hybrid registry {reg['network_id']} missing PQ key or signature"
+    if sig_alg == SIG_ALG_ED25519:
+        if reg.get("operator_pq_signature_hex"):
+            return False, f"unexpected operator_pq_signature_hex on ed25519 registry {reg['network_id']}"
+        if require_post_quantum:
+            return False, f"registry {reg['network_id']} is classical ed25519; hybrid ed25519+ml-dsa-65 required"
+    else:
+        pq_pk = reg.get("root_pq_public_key_hex")
+        pq_sig = reg.get("operator_pq_signature_hex")
+        if not pq_pk or not pq_sig:
+            return False, f"hybrid registry {reg['network_id']} missing PQ key or signature"
+        if pinned_root_pq_public_key_hex and str(pq_pk).lower() != pinned_root_pq_public_key_hex.lower():
+            return False, f"root PQ public key mismatch for network {reg['network_id']}"
+        if not verify_ml_dsa_65(str(pq_pk), signed_registry_hybrid_pq_digest(reg), str(pq_sig)):
+            return False, f"invalid operator ML-DSA-65 signature on network {reg['network_id']}"
     return True, None
 
 

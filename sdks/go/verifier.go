@@ -254,12 +254,15 @@ type CoarseJurisdictionLease struct {
 }
 
 type LeaseVerificationOptions struct {
-	ExpectedProverPKHex         string
-	RequiredAllowedJurisdiction string
-	RequiredExcludedRegion      string
-	RequireHardwareAttested     bool
-	NowUnixS                    uint64
-	ElapsedMonotonicSeconds     *uint64
+	ExpectedProverPKHex          string
+	RequiredAllowedJurisdiction  string
+	RequiredExcludedRegion       string
+	RequireHardwareAttested      bool
+	NowUnixS                     uint64
+	ElapsedMonotonicSeconds      *uint64
+	PinnedIssuerPqPublicKeyHex   string
+	RequirePostQuantum           bool
+	VerifyMlDsa65                func(publicKeyHex string, message []byte, signatureHex string) bool
 }
 
 type PerNetworkVerification struct {
@@ -890,21 +893,18 @@ func VerifyProof(bundle GeoProofBundle, grid AnchorGrid, policy VerificationPoli
 				failures = append(failures, msg)
 				continue
 			}
-			if policy.VerifyMlDsa65 != nil {
-				pqDigest := ReceiptHybridPQSigningDigest(r)
-				if !policy.VerifyMlDsa65(a.PqPublicKeyHex, pqDigest[:], r.AnchorPqSignatureHex) {
-					msg := fmt.Sprintf("invalid ML-DSA-65 signature on hybrid receipt from %s", r.AnchorID)
-					unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
-					failures = append(failures, msg)
-					continue
-				}
-				receiptPqOk = kemAlg == KemAlgX25519MlKem768
-			} else if policy.RequirePostQuantum {
-				msg := fmt.Sprintf("hybrid ed25519+ml-dsa-65 receipt from %s requires VerifyMlDsa65 hook under RequirePostQuantum", r.AnchorID)
+			mlDsaVerify := policy.VerifyMlDsa65
+			if mlDsaVerify == nil {
+				mlDsaVerify = VerifyMlDsa65
+			}
+			pqDigest := ReceiptHybridPQSigningDigest(r)
+			if !mlDsaVerify(a.PqPublicKeyHex, pqDigest[:], r.AnchorPqSignatureHex) {
+				msg := fmt.Sprintf("invalid ML-DSA-65 signature on hybrid receipt from %s", r.AnchorID)
 				unverified = append(unverified, UnverifiedReceipt{AnchorID: r.AnchorID, Reason: msg})
 				failures = append(failures, msg)
 				continue
 			}
+			receiptPqOk = kemAlg == KemAlgX25519MlKem768
 		}
 		if !receiptPqOk {
 			allReceiptsPqVerified = false
@@ -1135,11 +1135,28 @@ func VerifyCoarseJurisdictionLease(lease CoarseJurisdictionLease, pinnedIssuerPK
 	if !ed25519.Verify(ed25519.PublicKey(pk), digest[:], sig) {
 		return fmt.Errorf("lease signature invalid")
 	}
-	if sigAlg == SigAlgEd25519 && lease.IssuerPqSignatureHex != "" {
-		return fmt.Errorf("unexpected issuer_pq_signature_hex on ed25519 lease")
-	}
-	if sigAlg == SigAlgEd25519MlDsa65 && (lease.IssuerPqPublicKeyHex == "" || lease.IssuerPqSignatureHex == "") {
-		return fmt.Errorf("hybrid ed25519+ml-dsa-65 lease missing PQ key or signature")
+	if sigAlg == SigAlgEd25519 {
+		if lease.IssuerPqSignatureHex != "" {
+			return fmt.Errorf("unexpected issuer_pq_signature_hex on ed25519 lease")
+		}
+		if opts.RequirePostQuantum {
+			return fmt.Errorf("post-quantum policy requires hybrid ed25519+ml-dsa-65 lease")
+		}
+	} else {
+		if lease.IssuerPqPublicKeyHex == "" || lease.IssuerPqSignatureHex == "" {
+			return fmt.Errorf("hybrid ed25519+ml-dsa-65 lease missing PQ key or signature")
+		}
+		if opts.PinnedIssuerPqPublicKeyHex != "" && !strings.EqualFold(lease.IssuerPqPublicKeyHex, opts.PinnedIssuerPqPublicKeyHex) {
+			return fmt.Errorf("lease issuer_pq_public_key_hex does not match pinned PQ issuer key")
+		}
+		mlDsaVerify := opts.VerifyMlDsa65
+		if mlDsaVerify == nil {
+			mlDsaVerify = VerifyMlDsa65
+		}
+		pqDigest := CoarseJurisdictionLeaseHybridPQDigest(lease)
+		if !mlDsaVerify(lease.IssuerPqPublicKeyHex, pqDigest[:], lease.IssuerPqSignatureHex) {
+			return fmt.Errorf("lease ML-DSA-65 hybrid signature invalid")
+		}
 	}
 	if opts.RequireHardwareAttested && !lease.HardwareAttested {
 		return fmt.Errorf("lease is not backed by hardware-attested TEE proof")
@@ -1239,7 +1256,83 @@ func SignedRegistryHybridPQDigest(reg SignedNetworkRegistry) [32]byte {
 	return out
 }
 
+func AnchorEndorsementDigest(cert AnchorEndorsement) [32]byte {
+	msg := fmt.Sprintf("POG-ANCHOR-ENDORSEMENT-V1\n%s\n%s\n%s\n%.6f\n%.6f\n%d\n%d\n",
+		cert.NetworkID, cert.AnchorID, cert.AnchorPublicKeyHex, cert.Lat, cert.Lon, cert.IssuedAtUnixS, cert.ExpiresAtUnixS)
+	return sha256.Sum256([]byte(msg))
+}
+
+func AnchorEndorsementHybridPQDigest(cert AnchorEndorsement) [32]byte {
+	base := AnchorEndorsementDigest(cert)
+	sigAlg := cert.SigAlg
+	if sigAlg == "" {
+		sigAlg = SigAlgEd25519
+	}
+	h := sha256.New()
+	h.Write([]byte("POG-ANCHOR-ENDORSEMENT-PQ-V1\n"))
+	h.Write(base[:])
+	h.Write([]byte(sigAlg + "\n"))
+	h.Write([]byte(strings.ToLower(cert.AnchorPqPublicKeyHex) + "\n"))
+	h.Write([]byte(strings.ToLower(cert.RootPqPublicKeyHex) + "\n"))
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func VerifyAnchorEndorsement(cert AnchorEndorsement, pinnedRootPKHex string, nowUnixS uint64) error {
+	return VerifyAnchorEndorsementWithPQ(cert, pinnedRootPKHex, "", false, nowUnixS)
+}
+
+func VerifyAnchorEndorsementWithPQ(cert AnchorEndorsement, pinnedRootPKHex, pinnedRootPqPKHex string, requirePQ bool, nowUnixS uint64) error {
+	sigAlg, sigAlgOk := NormalizeSigAlg(cert.SigAlg)
+	if !sigAlgOk {
+		return fmt.Errorf("unsupported endorsement sig_alg %q for anchor %s", cert.SigAlg, cert.AnchorID)
+	}
+	if !strings.EqualFold(cert.RootPublicKeyHex, pinnedRootPKHex) {
+		return fmt.Errorf("endorsement root key mismatch for anchor %s", cert.AnchorID)
+	}
+	if nowUnixS > cert.ExpiresAtUnixS {
+		return fmt.Errorf("endorsement expired for anchor %s", cert.AnchorID)
+	}
+	pub, err := hex.DecodeString(cert.RootPublicKeyHex)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("invalid endorsement root key for anchor %s", cert.AnchorID)
+	}
+	sig, err := hex.DecodeString(cert.RootSignatureHex)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return fmt.Errorf("invalid endorsement signature for anchor %s", cert.AnchorID)
+	}
+	digest := AnchorEndorsementDigest(cert)
+	if !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
+		return fmt.Errorf("invalid operator Ed25519 endorsement signature for anchor %s", cert.AnchorID)
+	}
+	if sigAlg == SigAlgEd25519 {
+		if cert.RootPqSignatureHex != "" {
+			return fmt.Errorf("unexpected root_pq_signature_hex on ed25519 endorsement for %s", cert.AnchorID)
+		}
+		if requirePQ {
+			return fmt.Errorf("endorsement for %s is classical ed25519; hybrid ed25519+ml-dsa-65 required", cert.AnchorID)
+		}
+	} else {
+		if cert.RootPqPublicKeyHex == "" || cert.RootPqSignatureHex == "" {
+			return fmt.Errorf("hybrid endorsement for %s missing PQ key or signature", cert.AnchorID)
+		}
+		if pinnedRootPqPKHex != "" && !strings.EqualFold(cert.RootPqPublicKeyHex, pinnedRootPqPKHex) {
+			return fmt.Errorf("endorsement root PQ key mismatch for anchor %s", cert.AnchorID)
+		}
+		pqDigest := AnchorEndorsementHybridPQDigest(cert)
+		if !VerifyMlDsa65(cert.RootPqPublicKeyHex, pqDigest[:], cert.RootPqSignatureHex) {
+			return fmt.Errorf("invalid operator ML-DSA-65 endorsement signature for anchor %s", cert.AnchorID)
+		}
+	}
+	return nil
+}
+
 func VerifySignedRegistry(reg SignedNetworkRegistry, pinnedRootPKHex string, nowUnixS uint64) error {
+	return VerifySignedRegistryWithPQ(reg, pinnedRootPKHex, "", false, nowUnixS)
+}
+
+func VerifySignedRegistryWithPQ(reg SignedNetworkRegistry, pinnedRootPKHex, pinnedRootPqPKHex string, requirePQ bool, nowUnixS uint64) error {
 	sigAlg, sigAlgOk := NormalizeSigAlg(reg.SigAlg)
 	if !sigAlgOk {
 		return fmt.Errorf("unsupported registry sig_alg %q on network %s", reg.SigAlg, reg.NetworkID)
@@ -1262,11 +1355,24 @@ func VerifySignedRegistry(reg SignedNetworkRegistry, pinnedRootPKHex string, now
 	if !ed25519.Verify(ed25519.PublicKey(pub), digest[:], sig) {
 		return fmt.Errorf("invalid operator Ed25519 signature on network %s", reg.NetworkID)
 	}
-	if sigAlg == SigAlgEd25519 && reg.OperatorPqSignatureHex != "" {
-		return fmt.Errorf("unexpected operator_pq_signature_hex on ed25519 registry %s", reg.NetworkID)
-	}
-	if sigAlg == SigAlgEd25519MlDsa65 && (reg.RootPqPublicKeyHex == "" || reg.OperatorPqSignatureHex == "") {
-		return fmt.Errorf("hybrid registry %s missing PQ key or signature", reg.NetworkID)
+	if sigAlg == SigAlgEd25519 {
+		if reg.OperatorPqSignatureHex != "" {
+			return fmt.Errorf("unexpected operator_pq_signature_hex on ed25519 registry %s", reg.NetworkID)
+		}
+		if requirePQ {
+			return fmt.Errorf("registry %s is classical ed25519; hybrid ed25519+ml-dsa-65 required", reg.NetworkID)
+		}
+	} else {
+		if reg.RootPqPublicKeyHex == "" || reg.OperatorPqSignatureHex == "" {
+			return fmt.Errorf("hybrid registry %s missing PQ key or signature", reg.NetworkID)
+		}
+		if pinnedRootPqPKHex != "" && !strings.EqualFold(reg.RootPqPublicKeyHex, pinnedRootPqPKHex) {
+			return fmt.Errorf("root PQ public key mismatch for network %s", reg.NetworkID)
+		}
+		pqDigest := SignedRegistryHybridPQDigest(reg)
+		if !VerifyMlDsa65(reg.RootPqPublicKeyHex, pqDigest[:], reg.OperatorPqSignatureHex) {
+			return fmt.Errorf("invalid operator ML-DSA-65 signature on network %s", reg.NetworkID)
+		}
 	}
 	return nil
 }

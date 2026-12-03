@@ -12,9 +12,11 @@ import {
   signedRegistryDigest,
   solveByzantineCoreFromDisks,
   validateProductionRegistry,
+  verifyAnchorEndorsement,
   verifyAnchorInfoIdentity,
   verifyCoarseJurisdictionLease,
   verifyFederatedProof,
+  verifyMlDsa65Pure,
   verifyProof,
   verifySignedRegistry,
   type SignedNetworkRegistry,
@@ -418,7 +420,7 @@ test("v0.2.0 parity: Rust-signed X-PoG-Lease cross-verification, verifier overri
   assert.ok(tamperedNonce.failureReasons.some((r) => r.includes("does not cryptographically commit")));
 });
 
-test("post-quantum crypto-agility: unknown sig_alg/kem_alg fail closed and hybrid ML-DSA-65 hook works", () => {
+test("post-quantum crypto-agility: unknown sig_alg/kem_alg fail closed and built-in zero-dep FIPS 204 ML-DSA-65 verification works", () => {
   const fixture = JSON.parse(readFileSync("../testdata/fixture.json", "utf8"));
   const baseBundle = decodeProofHeader(fixture.honest_tokyo_header);
 
@@ -470,62 +472,140 @@ test("post-quantum crypto-agility: unknown sig_alg/kem_alg fail closed and hybri
   assert.equal(repUnknownKem.overallValid, false);
   assert.ok(repUnknownKem.unverifiedReceipts.some((u) => u.reason.includes("Unsupported receipt kem_alg")));
 
-  // 3. Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with pluggable ML-DSA-65 callback and fails without it under requirePostQuantum!
-  const pqGrid = structuredClone(fixture.grid);
-  for (const a of pqGrid.anchors) a.pq_public_key_hex = "ab".repeat(1952);
-  const pqBundle = structuredClone(baseBundle);
-  for (const r of pqBundle.receipts) {
-    r.sig_alg = "ed25519+ml-dsa-65";
-    r.kem_alg = "x25519+ml-kem-768";
-    r.anchor_pq_signature_hex = "cd".repeat(3309);
-  }
-  const repNoHook = verifyProof(
-    pqBundle,
-    pqGrid,
-    { allowSoftwareDev: true, maxByzantine: 1, minAnchors: 5, minCloudProviders: 3, requirePostQuantum: true },
-    fixture.now_unix_s
-  );
-  assert.equal(repNoHook.overallValid, false);
-
-  let hookCalls = 0;
-  const repWithHook = verifyProof(
-    pqBundle,
-    pqGrid,
+  // 3. REAL Rust-generated FIPS 204 ML-DSA-65 hybrid bundle verifies out-of-the-box (native fast-path AND pure-TS fallback)!
+  const repRealNative = verifyProof(
+    fixture.hybrid_pq_tokyo_bundle,
+    fixture.hybrid_pq_grid,
     {
       allowSoftwareDev: true,
       maxByzantine: 1,
       minAnchors: 5,
       minCloudProviders: 3,
+      enforceTier: "fiber",
       requirePostQuantum: true,
-      verifyMlDsa65: (pk, msg, sig) => {
-        hookCalls += 1;
-        return pk.length === 1952 * 2 && msg.length === 32 && sig.length === 3309 * 2;
-      },
     },
     fixture.now_unix_s
   );
-  assert.equal(repWithHook.overallValid, true);
-  assert.equal(repWithHook.postQuantumVerified, true);
-  assert.equal(hookCalls, pqBundle.receipts.length);
+  assert.equal(repRealNative.overallValid, true, `native ML-DSA-65 failures: ${repRealNative.failureReasons}`);
+  assert.equal(repRealNative.postQuantumVerified, true);
 
-  // Tampered/failing ML-DSA-65 callback MUST fail closed!
-  const repBadHook = verifyProof(
-    pqBundle,
-    pqGrid,
+  const repRealPure = verifyProof(
+    fixture.hybrid_pq_tokyo_bundle,
+    fixture.hybrid_pq_grid,
     {
       allowSoftwareDev: true,
       maxByzantine: 1,
       minAnchors: 5,
       minCloudProviders: 3,
+      enforceTier: "fiber",
       requirePostQuantum: true,
-      verifyMlDsa65: () => false,
+      verifyMlDsa65: (pk, msg, sig) => verifyMlDsa65Pure(pk, msg, sig),
     },
     fixture.now_unix_s
   );
-  assert.equal(repBadHook.overallValid, false);
-  assert.equal(repBadHook.postQuantumVerified, false);
+  assert.equal(repRealPure.overallValid, true, `pure-TS ML-DSA-65 failures: ${repRealPure.failureReasons}`);
+  assert.equal(repRealPure.postQuantumVerified, true);
 
-  // 4. Lease rejects unknown sig_alg fail-closed!
+  // Flipping 1 byte in an ML-DSA-65 receipt signature MUST fail closed even while Ed25519 remains valid!
+  const flipFirstByte = (h: string) =>
+    ((parseInt(h.slice(0, 2), 16) ^ 0x01).toString(16).padStart(2, "0") + h.slice(2));
+  const tamperedPqBundle = structuredClone(fixture.hybrid_pq_tokyo_bundle);
+  tamperedPqBundle.receipts[0].anchor_pq_signature_hex = flipFirstByte(
+    tamperedPqBundle.receipts[0].anchor_pq_signature_hex
+  );
+  const repTamperedNative = verifyProof(
+    tamperedPqBundle,
+    fixture.hybrid_pq_grid,
+    { allowSoftwareDev: true, maxByzantine: 0, minAnchors: tamperedPqBundle.receipts.length, minCloudProviders: 3, requirePostQuantum: true },
+    fixture.now_unix_s
+  );
+  assert.equal(repTamperedNative.overallValid, false);
+  const repTamperedPure = verifyProof(
+    tamperedPqBundle,
+    fixture.hybrid_pq_grid,
+    {
+      allowSoftwareDev: true,
+      maxByzantine: 0,
+      minAnchors: tamperedPqBundle.receipts.length,
+      minCloudProviders: 3,
+      requirePostQuantum: true,
+      verifyMlDsa65: (pk, msg, sig) => verifyMlDsa65Pure(pk, msg, sig),
+    },
+    fixture.now_unix_s
+  );
+  assert.equal(repTamperedPure.overallValid, false);
+
+  // 4. REAL Rust-generated hybrid PQ SignedNetworkRegistry, AnchorEndorsement & CoarseJurisdictionLease verify + reject tampering!
+  assert.equal(
+    verifySignedRegistry(
+      fixture.hybrid_pq_signed_registry,
+      fixture.hybrid_pq_root_pk_hex,
+      fixture.now_unix_s,
+      fixture.hybrid_pq_root_pq_pk_hex,
+      true
+    ).valid,
+    true
+  );
+  const tamperedReg = structuredClone(fixture.hybrid_pq_signed_registry);
+  tamperedReg.operator_pq_signature_hex = flipFirstByte(tamperedReg.operator_pq_signature_hex);
+  assert.equal(
+    verifySignedRegistry(
+      tamperedReg,
+      fixture.hybrid_pq_root_pk_hex,
+      fixture.now_unix_s,
+      fixture.hybrid_pq_root_pq_pk_hex,
+      true
+    ).valid,
+    false
+  );
+
+  assert.equal(
+    verifyAnchorEndorsement(
+      fixture.hybrid_pq_endorsement,
+      fixture.hybrid_pq_root_pk_hex,
+      fixture.now_unix_s,
+      fixture.hybrid_pq_root_pq_pk_hex,
+      true
+    ).valid,
+    true
+  );
+  const tamperedEndorse = structuredClone(fixture.hybrid_pq_endorsement);
+  tamperedEndorse.root_pq_signature_hex = flipFirstByte(tamperedEndorse.root_pq_signature_hex);
+  assert.equal(
+    verifyAnchorEndorsement(
+      tamperedEndorse,
+      fixture.hybrid_pq_root_pk_hex,
+      fixture.now_unix_s,
+      fixture.hybrid_pq_root_pq_pk_hex,
+      true
+    ).valid,
+    false
+  );
+
+  assert.equal(
+    verifyCoarseJurisdictionLease(fixture.hybrid_pq_tokyo_lease, fixture.hybrid_pq_lease_issuer_pk_hex, {
+      requireHardwareAttested: false,
+      requiredAllowedJurisdiction: "JP-TOKYO",
+      requiredExcludedRegion: "CN",
+      nowUnixS: fixture.now_unix_s + 10,
+      pinnedIssuerPqPublicKeyHex: fixture.hybrid_pq_lease_issuer_pq_pk_hex,
+      requirePostQuantum: true,
+    }).valid,
+    true
+  );
+  const tamperedPqLease = structuredClone(fixture.hybrid_pq_tokyo_lease);
+  tamperedPqLease.issuer_pq_signature_hex = flipFirstByte(tamperedPqLease.issuer_pq_signature_hex);
+  assert.equal(
+    verifyCoarseJurisdictionLease(tamperedPqLease, fixture.hybrid_pq_lease_issuer_pk_hex, {
+      requireHardwareAttested: false,
+      nowUnixS: fixture.now_unix_s + 10,
+      pinnedIssuerPqPublicKeyHex: fixture.hybrid_pq_lease_issuer_pq_pk_hex,
+      requirePostQuantum: true,
+    }).valid,
+    false
+  );
+
+  // 5. Lease rejects unknown sig_alg fail-closed!
   const badLease = structuredClone(fixture.honest_tokyo_lease);
   badLease.sig_alg = "sphincs-unknown";
   assert.equal(

@@ -17,6 +17,7 @@ from pog_verifier import (
     decode_proof_header,
     effective_outer_radius_km,
     validate_production_registry,
+    verify_anchor_endorsement,
     verify_anchor_info_identity,
     verify_coarse_jurisdiction_lease,
     verify_federated_proof,
@@ -391,69 +392,109 @@ class TestPogVerifierPythonSDK(unittest.TestCase):
         self.assertFalse(rep_bad_kem.overall_valid)
         self.assertTrue(any("unsupported receipt kem_alg" in u.reason for u in rep_bad_kem.unverified_receipts))
 
-        # Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with hook and fails without hook under require_post_quantum
-        pq_grid = copy.deepcopy(fx["grid"])
-        for a in pq_grid["anchors"]:
-            a["pq_public_key_hex"] = "ab" * 1952
-        pq_bundle = copy.deepcopy(base_bundle)
-        for r in pq_bundle["receipts"]:
-            r["sig_alg"] = "ed25519+ml-dsa-65"
-            r["kem_alg"] = "x25519+ml-kem-768"
-            r["anchor_pq_signature_hex"] = "cd" * 3309
-
-        rep_no_hook = verify_proof(
-            pq_bundle,
-            pq_grid,
+        # REAL Rust-generated FIPS 204 ML-DSA-65 hybrid bundle verifies out-of-the-box with ZERO external deps!
+        rep_real = verify_proof(
+            fx["hybrid_pq_tokyo_bundle"],
+            fx["hybrid_pq_grid"],
             VerificationPolicy(
                 allow_software_dev=True,
                 max_byzantine=1,
                 min_anchors=5,
                 min_cloud_providers=3,
+                enforce_tier="fiber",
                 require_post_quantum=True,
             ),
             now_unix_s=fx["now_unix_s"],
         )
-        self.assertFalse(rep_no_hook.overall_valid)
+        self.assertTrue(rep_real.overall_valid, f"real ML-DSA-65 failures: {rep_real.failure_reasons}")
+        self.assertTrue(rep_real.post_quantum_verified)
 
-        calls = 0
+        def flip_first_byte(hex_str: str) -> str:
+            return f"{(int(hex_str[:2], 16) ^ 0x01):02x}" + hex_str[2:]
 
-        def ok_hook(pk: str, msg: bytes, sig: str) -> bool:
-            nonlocal calls
-            calls += 1
-            return len(pk) == 1952 * 2 and len(msg) == 32 and len(sig) == 3309 * 2
-
-        rep_ok = verify_proof(
-            pq_bundle,
-            pq_grid,
+        # Flipping 1 byte in an ML-DSA-65 receipt signature MUST fail closed while Ed25519 stays valid!
+        tampered_pq = copy.deepcopy(fx["hybrid_pq_tokyo_bundle"])
+        tampered_pq["receipts"][0]["anchor_pq_signature_hex"] = flip_first_byte(
+            tampered_pq["receipts"][0]["anchor_pq_signature_hex"]
+        )
+        rep_tamp = verify_proof(
+            tampered_pq,
+            fx["hybrid_pq_grid"],
             VerificationPolicy(
                 allow_software_dev=True,
-                max_byzantine=1,
-                min_anchors=5,
+                max_byzantine=0,
+                min_anchors=len(tampered_pq["receipts"]),
                 min_cloud_providers=3,
                 require_post_quantum=True,
-                verify_ml_dsa_65=ok_hook,
             ),
             now_unix_s=fx["now_unix_s"],
         )
-        self.assertTrue(rep_ok.overall_valid)
-        self.assertTrue(rep_ok.post_quantum_verified)
-        self.assertEqual(calls, len(pq_bundle["receipts"]))
+        self.assertFalse(rep_tamp.overall_valid)
 
-        rep_bad_hook = verify_proof(
-            pq_bundle,
-            pq_grid,
-            VerificationPolicy(
-                allow_software_dev=True,
-                max_byzantine=1,
-                min_anchors=5,
-                min_cloud_providers=3,
-                require_post_quantum=True,
-                verify_ml_dsa_65=lambda _pk, _m, _s: False,
-            ),
+        # REAL Rust-generated hybrid PQ SignedNetworkRegistry, AnchorEndorsement & CoarseJurisdictionLease!
+        ok_reg, err_reg = verify_signed_registry(
+            fx["hybrid_pq_signed_registry"],
+            fx["hybrid_pq_root_pk_hex"],
             now_unix_s=fx["now_unix_s"],
+            pinned_root_pq_public_key_hex=fx["hybrid_pq_root_pq_pk_hex"],
+            require_post_quantum=True,
         )
-        self.assertFalse(rep_bad_hook.overall_valid)
-        self.assertFalse(rep_bad_hook.post_quantum_verified)
+        self.assertTrue(ok_reg, err_reg)
+        bad_reg = copy.deepcopy(fx["hybrid_pq_signed_registry"])
+        bad_reg["operator_pq_signature_hex"] = flip_first_byte(bad_reg["operator_pq_signature_hex"])
+        self.assertFalse(
+            verify_signed_registry(
+                bad_reg,
+                fx["hybrid_pq_root_pk_hex"],
+                now_unix_s=fx["now_unix_s"],
+                pinned_root_pq_public_key_hex=fx["hybrid_pq_root_pq_pk_hex"],
+                require_post_quantum=True,
+            )[0]
+        )
+
+        ok_end, err_end = verify_anchor_endorsement(
+            fx["hybrid_pq_endorsement"],
+            fx["hybrid_pq_root_pk_hex"],
+            now_unix_s=fx["now_unix_s"],
+            pinned_root_pq_public_key_hex=fx["hybrid_pq_root_pq_pk_hex"],
+            require_post_quantum=True,
+        )
+        self.assertTrue(ok_end, err_end)
+        bad_end = copy.deepcopy(fx["hybrid_pq_endorsement"])
+        bad_end["root_pq_signature_hex"] = flip_first_byte(bad_end["root_pq_signature_hex"])
+        self.assertFalse(
+            verify_anchor_endorsement(
+                bad_end,
+                fx["hybrid_pq_root_pk_hex"],
+                now_unix_s=fx["now_unix_s"],
+                pinned_root_pq_public_key_hex=fx["hybrid_pq_root_pq_pk_hex"],
+                require_post_quantum=True,
+            )[0]
+        )
+
+        ok_pq_lease, err_pq_lease = verify_coarse_jurisdiction_lease(
+            fx["hybrid_pq_tokyo_lease"],
+            fx["hybrid_pq_lease_issuer_pk_hex"],
+            required_allowed_jurisdiction="JP-TOKYO",
+            required_excluded_region="CN",
+            require_hardware_attested=False,
+            now_unix_s=fx["now_unix_s"] + 10,
+            pinned_issuer_pq_public_key_hex=fx["hybrid_pq_lease_issuer_pq_pk_hex"],
+            require_post_quantum=True,
+        )
+        self.assertTrue(ok_pq_lease, err_pq_lease)
+        bad_pq_lease = copy.deepcopy(fx["hybrid_pq_tokyo_lease"])
+        bad_pq_lease["issuer_pq_signature_hex"] = flip_first_byte(bad_pq_lease["issuer_pq_signature_hex"])
+        self.assertFalse(
+            verify_coarse_jurisdiction_lease(
+                bad_pq_lease,
+                fx["hybrid_pq_lease_issuer_pk_hex"],
+                require_hardware_attested=False,
+                now_unix_s=fx["now_unix_s"] + 10,
+                pinned_issuer_pq_public_key_hex=fx["hybrid_pq_lease_issuer_pq_pk_hex"],
+                require_post_quantum=True,
+            )[0]
+        )
 
         # Lease rejects unknown sig_alg fail-closed
         bad_lease = copy.deepcopy(fx["honest_tokyo_lease"])

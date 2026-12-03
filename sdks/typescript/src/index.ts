@@ -1,4 +1,13 @@
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
+import {
+  ML_DSA_65_PK_LEN,
+  ML_DSA_65_SIG_LEN,
+  POG_ML_DSA_65_CONTEXT,
+  verifyMlDsa65,
+  verifyMlDsa65Pure,
+} from "./mldsa65.ts";
+
+export { ML_DSA_65_PK_LEN, ML_DSA_65_SIG_LEN, POG_ML_DSA_65_CONTEXT, verifyMlDsa65, verifyMlDsa65Pure };
 
 export const EARTH_RADIUS_KM = 6371.0088;
 export const WGS84_MIN_CURVATURE_RADIUS_KM = 6335.439327;
@@ -247,6 +256,9 @@ export interface LeaseVerificationOptions {
   requireHardwareAttested?: boolean;
   nowUnixS?: number;
   elapsedMonotonicSeconds?: number;
+  pinnedIssuerPqPublicKeyHex?: string;
+  requirePostQuantum?: boolean;
+  verifyMlDsa65?: MlDsa65Verifier;
 }
 
 export interface FederatedVerificationReport {
@@ -776,20 +788,14 @@ export function verifyProof(
         failures.push(msg);
         continue;
       }
-      if (policy.verifyMlDsa65) {
-        if (!policy.verifyMlDsa65(a.pq_public_key_hex, receiptHybridPqSigningDigest(r), r.anchor_pq_signature_hex)) {
-          const msg = `Invalid ML-DSA-65 signature on hybrid receipt from ${r.anchor_id}`;
-          unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
-          failures.push(msg);
-          continue;
-        }
-        receiptPqOk = kemAlg === KEM_ALG_X25519_ML_KEM_768;
-      } else if (policy.requirePostQuantum) {
-        const msg = `Hybrid ed25519+ml-dsa-65 receipt from ${r.anchor_id} requires verifyMlDsa65 hook under requirePostQuantum`;
+      const mlDsaVerify = policy.verifyMlDsa65 ?? verifyMlDsa65;
+      if (!mlDsaVerify(a.pq_public_key_hex, receiptHybridPqSigningDigest(r), r.anchor_pq_signature_hex)) {
+        const msg = `Invalid ML-DSA-65 signature on hybrid receipt from ${r.anchor_id}`;
         unverifiedReceipts.push({ anchorId: r.anchor_id, reason: msg });
         failures.push(msg);
         continue;
       }
+      receiptPqOk = kemAlg === KEM_ALG_X25519_ML_KEM_768;
     }
     if (!receiptPqOk) allReceiptsPqVerified = false;
     if (r.prover_pk_hex !== q.public_key_hex || r.epoch_challenge_hex !== bundle.epoch_challenge_hex) {
@@ -982,11 +988,27 @@ export function verifyCoarseJurisdictionLease(
   if (!verifyEd25519(pinnedIssuerPublicKeyHex, coarseJurisdictionLeaseDigest(lease), lease.issuer_signature_hex)) {
     return { valid: false, error: "lease signature invalid" };
   }
-  if (sigAlg === SIG_ALG_ED25519 && lease.issuer_pq_signature_hex) {
-    return { valid: false, error: "unexpected issuer_pq_signature_hex on ed25519 lease" };
-  }
-  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!lease.issuer_pq_public_key_hex || !lease.issuer_pq_signature_hex)) {
-    return { valid: false, error: "hybrid ed25519+ml-dsa-65 lease missing issuer_pq_public_key_hex or issuer_pq_signature_hex" };
+  if (sigAlg === SIG_ALG_ED25519) {
+    if (lease.issuer_pq_signature_hex) {
+      return { valid: false, error: "unexpected issuer_pq_signature_hex on ed25519 lease" };
+    }
+    if (opts.requirePostQuantum) {
+      return { valid: false, error: "post-quantum policy requires hybrid ed25519+ml-dsa-65 lease" };
+    }
+  } else {
+    if (!lease.issuer_pq_public_key_hex || !lease.issuer_pq_signature_hex) {
+      return { valid: false, error: "hybrid ed25519+ml-dsa-65 lease missing issuer_pq_public_key_hex or issuer_pq_signature_hex" };
+    }
+    if (
+      opts.pinnedIssuerPqPublicKeyHex &&
+      lease.issuer_pq_public_key_hex.toLowerCase() !== opts.pinnedIssuerPqPublicKeyHex.toLowerCase()
+    ) {
+      return { valid: false, error: "lease issuer_pq_public_key_hex does not match pinned PQ issuer key" };
+    }
+    const mlDsaVerify = opts.verifyMlDsa65 ?? verifyMlDsa65;
+    if (!mlDsaVerify(lease.issuer_pq_public_key_hex, coarseJurisdictionLeaseHybridPqDigest(lease), lease.issuer_pq_signature_hex)) {
+      return { valid: false, error: "lease ML-DSA-65 hybrid signature invalid" };
+    }
   }
   if (opts.requireHardwareAttested && !lease.hardware_attested) {
     return { valid: false, error: "lease is not backed by hardware-attested TEE proof" };
@@ -1085,7 +1107,9 @@ export function anchorEndorsementHybridPqDigest(cert: AnchorEndorsement): Buffer
 export function verifyAnchorEndorsement(
   cert: AnchorEndorsement,
   pinnedRootPublicKeyHex: string,
-  nowUnixS: number = Math.floor(Date.now() / 1000)
+  nowUnixS: number = Math.floor(Date.now() / 1000),
+  pinnedRootPqPublicKeyHex?: string,
+  requirePostQuantum = false
 ): { valid: boolean; error?: string } {
   const sigAlg = normalizeSigAlg(cert.sig_alg);
   if (!sigAlg) {
@@ -1100,11 +1124,26 @@ export function verifyAnchorEndorsement(
   if (!verifyEd25519(cert.root_public_key_hex, anchorEndorsementDigest(cert), cert.root_signature_hex)) {
     return { valid: false, error: `Invalid operator endorsement signature for anchor ${cert.anchor_id}` };
   }
-  if (sigAlg === SIG_ALG_ED25519 && cert.root_pq_signature_hex) {
-    return { valid: false, error: `Unexpected root_pq_signature_hex on ed25519 endorsement for ${cert.anchor_id}` };
-  }
-  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!cert.root_pq_public_key_hex || !cert.root_pq_signature_hex)) {
-    return { valid: false, error: `Hybrid endorsement for ${cert.anchor_id} missing PQ key or signature` };
+  if (sigAlg === SIG_ALG_ED25519) {
+    if (cert.root_pq_signature_hex) {
+      return { valid: false, error: `Unexpected root_pq_signature_hex on ed25519 endorsement for ${cert.anchor_id}` };
+    }
+    if (requirePostQuantum) {
+      return { valid: false, error: `Endorsement for ${cert.anchor_id} is classical ed25519; hybrid ed25519+ml-dsa-65 required` };
+    }
+  } else {
+    if (!cert.root_pq_public_key_hex || !cert.root_pq_signature_hex) {
+      return { valid: false, error: `Hybrid endorsement for ${cert.anchor_id} missing PQ key or signature` };
+    }
+    if (
+      pinnedRootPqPublicKeyHex &&
+      cert.root_pq_public_key_hex.toLowerCase() !== pinnedRootPqPublicKeyHex.toLowerCase()
+    ) {
+      return { valid: false, error: `Endorsement root PQ key mismatch for anchor ${cert.anchor_id}` };
+    }
+    if (!verifyMlDsa65(cert.root_pq_public_key_hex, anchorEndorsementHybridPqDigest(cert), cert.root_pq_signature_hex)) {
+      return { valid: false, error: `Invalid operator ML-DSA-65 endorsement signature for anchor ${cert.anchor_id}` };
+    }
   }
   return { valid: true };
 }
@@ -1161,7 +1200,9 @@ export function validateProductionRegistry(reg: SignedNetworkRegistry): { valid:
 export function verifySignedRegistry(
   reg: SignedNetworkRegistry,
   pinnedRootPublicKeyHex?: string,
-  nowUnixS: number = Math.floor(Date.now() / 1000)
+  nowUnixS: number = Math.floor(Date.now() / 1000),
+  pinnedRootPqPublicKeyHex?: string,
+  requirePostQuantum = false
 ): { valid: boolean; error?: string } {
   const sigAlg = normalizeSigAlg(reg.sig_alg);
   if (!sigAlg) {
@@ -1177,11 +1218,26 @@ export function verifySignedRegistry(
   if (!verifyEd25519(reg.root_public_key_hex, digest, reg.operator_signature_hex)) {
     return { valid: false, error: `Invalid operator Ed25519 signature on network ${reg.network_id}` };
   }
-  if (sigAlg === SIG_ALG_ED25519 && reg.operator_pq_signature_hex) {
-    return { valid: false, error: `Unexpected operator_pq_signature_hex on ed25519 registry ${reg.network_id}` };
-  }
-  if (sigAlg === SIG_ALG_ED25519_ML_DSA_65 && (!reg.root_pq_public_key_hex || !reg.operator_pq_signature_hex)) {
-    return { valid: false, error: `Hybrid registry ${reg.network_id} missing PQ public key or signature` };
+  if (sigAlg === SIG_ALG_ED25519) {
+    if (reg.operator_pq_signature_hex) {
+      return { valid: false, error: `Unexpected operator_pq_signature_hex on ed25519 registry ${reg.network_id}` };
+    }
+    if (requirePostQuantum) {
+      return { valid: false, error: `Registry ${reg.network_id} is classical ed25519; hybrid ed25519+ml-dsa-65 required` };
+    }
+  } else {
+    if (!reg.root_pq_public_key_hex || !reg.operator_pq_signature_hex) {
+      return { valid: false, error: `Hybrid registry ${reg.network_id} missing PQ public key or signature` };
+    }
+    if (
+      pinnedRootPqPublicKeyHex &&
+      reg.root_pq_public_key_hex.toLowerCase() !== pinnedRootPqPublicKeyHex.toLowerCase()
+    ) {
+      return { valid: false, error: `Root PQ public key mismatch for network ${reg.network_id}` };
+    }
+    if (!verifyMlDsa65(reg.root_pq_public_key_hex, signedRegistryHybridPqDigest(reg), reg.operator_pq_signature_hex)) {
+      return { valid: false, error: `Invalid operator ML-DSA-65 signature on network ${reg.network_id}` };
+    }
   }
   return { valid: true };
 }

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pog-verifier"
-version = "0.1.0"
-description = "Zero-dependency Python offline verifier SDK for Proof of Geography (X-PoG-Proof headers)"
+version = "0.2.0"
+description = "Zero-dependency Python offline verifier SDK for Proof of Geography (X-PoG-Proof, X-PoG-Lease, Ed25519 + built-in NIST FIPS 204 ML-DSA-65 hybrid post-quantum)"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = []

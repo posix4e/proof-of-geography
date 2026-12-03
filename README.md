@@ -233,23 +233,25 @@ Coastal and border cities (e.g., Lisbon, Dublin, Helsinki, Istanbul, San Francis
 
 ---
 
-## Client Verifier SDKs (Zero External Dependencies)
+## Client Verifier SDKs (Zero External Dependencies · Hybrid Post-Quantum Ready)
 
-Inference clients, API gateways, and compliance auditors can verify `X-PoG-Proof` handshake headers offline in **Rust, TypeScript, Python, or Go** with zero third-party packages:
+Inference clients, API gateways, and compliance auditors can verify `X-PoG-Proof` bundles, `X-PoG-Lease` jurisdiction leases, `SignedNetworkRegistry` manifests, and `AnchorEndorsement` certs offline in **Rust, TypeScript, Python, or Go** with **zero third-party packages** — including **built-in NIST FIPS 204 `ML-DSA-65` hybrid post-quantum verification** (`Ed25519+ML-DSA-65`, cross-verified against real Rust `fips204` fixtures):
 
-* **TypeScript / Node 20+** ([sdks/typescript](sdks/typescript/src/index.ts)): uses native `node:crypto` (`sha256` + `ed25519`)
+* **TypeScript / Node 20+** ([sdks/typescript](sdks/typescript/src/index.ts), [mldsa65.ts](sdks/typescript/src/mldsa65.ts)): native `node:crypto` (`sha256` + `ed25519` + automatic OpenSSL 3.5+ `ml-dsa-65` fast-path on Node 24.7+/25+ with pure-TS FIPS 204 fallback on Node 20–23)
   ```ts
   import { verifyProof } from "./sdks/typescript/src/index.ts";
-  const report = verifyProof(res.headers.get("X-PoG-Proof")!, constellation);
+  const report = verifyProof(res.headers.get("X-PoG-Proof")!, constellation, {
+    requirePostQuantum: false, // set true to require hybrid Ed25519+ML-DSA-65 + X25519+ML-KEM-768
+  });
   if (!report.overallValid) throw new Error(report.failureReasons.join("; "));
   ```
-* **Python 3.10+** ([sdks/python](sdks/python/pog_verifier/verifier.py)): pure-Python RFC 8032 Ed25519 fallback (auto-accelerates if `cryptography` is installed) + OpenAI-compatible TLS 1.3 EKM Verified LLM client ([pog_openai_verifier.py](sdks/python/pog_openai_verifier.py))
+* **Python 3.10+** ([sdks/python](sdks/python/pog_verifier/verifier.py), [_mldsa65.py](sdks/python/pog_verifier/_mldsa65.py)): 100% stdlib Ed25519 + NIST FIPS 204 `ML-DSA-65` (auto-accelerates Ed25519 if `cryptography` is installed) + drop-in OpenAI SDK verifying transport ([pog_openai_verifier.py](sdks/python/pog_openai_verifier.py)) enforcing live hybrid PQ TLS 1.3 (`X25519MLKEM768`, `require_pq_tls=True`), RFC 8446 EKM binding, Intel TDX Confidential Space JWTs, and offline multi-cloud PoG quorum verification (`anchor_grid="config/public_anchors.json"`, `require_geo_quorum=True`)
   ```python
-  from pog_verifier import verify_proof
-  report = verify_proof(response.headers["X-PoG-Proof"], constellation)
+  from pog_verifier import VerificationPolicy, verify_proof
+  report = verify_proof(response.headers["X-PoG-Proof"], constellation, VerificationPolicy(require_post_quantum=False))
   assert report.overall_valid
   ```
-* **Go 1.22+** ([sdks/go](sdks/go/verifier.go)): 100% Go standard library (`crypto/ed25519`, `crypto/sha256`)
+* **Go 1.22+** ([sdks/go](sdks/go/verifier.go), [mldsa65.go](sdks/go/mldsa65.go)): 100% Go standard library (`crypto/ed25519`, `crypto/sha256` + self-contained FIPS 202 Keccak-f[1600] / FIPS 204 `ML-DSA-65`, zero external `go.mod` dependencies)
 
 ---
 

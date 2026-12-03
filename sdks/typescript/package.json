@@ -1,14 +1,18 @@
 {
   "name": "@pog/verifier",
-  "version": "0.1.0",
-  "description": "Zero-dependency TypeScript/JavaScript offline verifier SDK for Proof of Geography (X-PoG-Proof headers)",
+  "version": "0.2.0",
+  "description": "Zero-dependency TypeScript/JavaScript offline verifier SDK for Proof of Geography (X-PoG-Proof, X-PoG-Lease, Ed25519 + built-in NIST FIPS 204 ML-DSA-65 hybrid post-quantum)",
   "type": "module",
   "main": "./src/index.ts",
+  "files": [
+    "src/"
+  ],
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./mldsa65": "./src/mldsa65.ts"
   },
   "scripts": {
-    "test": "node --test ./test.ts"
+    "test": "node --experimental-strip-types --test ./test.ts"
   },
   "engines": {
     "node": ">=20.0.0"

@@ -12,12 +12,21 @@ import (
 )
 
 type sdkFixture struct {
-	NowUnixS               uint64     `json:"now_unix_s"`
-	Grid                   AnchorGrid `json:"grid"`
-	HonestTokyoHeader      string     `json:"honest_tokyo_header"`
-	SpoofedSingaporeHeader string     `json:"spoofed_singapore_header"`
-	LeaseIssuerPKHex       string     `json:"lease_issuer_pk_hex"`
-	HonestTokyoLeaseHeader string     `json:"honest_tokyo_lease_header"`
+	NowUnixS                 uint64                  `json:"now_unix_s"`
+	Grid                     AnchorGrid              `json:"grid"`
+	HonestTokyoHeader        string                  `json:"honest_tokyo_header"`
+	SpoofedSingaporeHeader   string                  `json:"spoofed_singapore_header"`
+	LeaseIssuerPKHex         string                  `json:"lease_issuer_pk_hex"`
+	HonestTokyoLeaseHeader   string                  `json:"honest_tokyo_lease_header"`
+	HybridPqGrid             AnchorGrid              `json:"hybrid_pq_grid"`
+	HybridPqTokyoBundle      GeoProofBundle          `json:"hybrid_pq_tokyo_bundle"`
+	HybridPqRootPKHex        string                  `json:"hybrid_pq_root_pk_hex"`
+	HybridPqRootPqPKHex      string                  `json:"hybrid_pq_root_pq_pk_hex"`
+	HybridPqSignedRegistry   SignedNetworkRegistry   `json:"hybrid_pq_signed_registry"`
+	HybridPqEndorsement      AnchorEndorsement       `json:"hybrid_pq_endorsement"`
+	HybridPqLeaseIssuerPKHex string                  `json:"hybrid_pq_lease_issuer_pk_hex"`
+	HybridPqLeaseIssuerPqPK  string                  `json:"hybrid_pq_lease_issuer_pq_pk_hex"`
+	HybridPqTokyoLease       CoarseJurisdictionLease `json:"hybrid_pq_tokyo_lease"`
 }
 
 func makeSignedReg(t *testing.T, netID, op string, grid AnchorGrid, now uint64) (SignedNetworkRegistry, string) {
@@ -434,61 +443,82 @@ func TestPostQuantumCryptoAgilityFailClosedAndHybridHook(t *testing.T) {
 		t.Fatalf("expected unknown kem_alg to fail closed")
 	}
 
-	// 3. Hybrid ed25519+ml-dsa-65 + x25519+ml-kem-768 verifies with pluggable VerifyMlDsa65 callback!
-	pqGrid := fx.Grid
-	pqGrid.Anchors = append([]AnchorDescriptor(nil), fx.Grid.Anchors...)
-	for i := range pqGrid.Anchors {
-		pqGrid.Anchors[i].PqPublicKeyHex = strings.Repeat("ab", 1952)
-	}
-	pqBundle := bundle
-	pqBundle.Receipts = append([]AnchorReceipt(nil), bundle.Receipts...)
-	for i := range pqBundle.Receipts {
-		pqBundle.Receipts[i].SigAlg = SigAlgEd25519MlDsa65
-		pqBundle.Receipts[i].KemAlg = KemAlgX25519MlKem768
-		pqBundle.Receipts[i].AnchorPqSignatureHex = strings.Repeat("cd", 3309)
-	}
-
-	repNoHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
+	// 3. REAL Rust-generated FIPS 204 ML-DSA-65 hybrid bundle verifies out-of-the-box with ZERO external deps!
+	repReal := VerifyProof(fx.HybridPqTokyoBundle, fx.HybridPqGrid, VerificationPolicy{
 		AllowSoftwareDev:   true,
 		MaxByzantine:       1,
 		MinAnchors:         5,
 		MinCloudProviders:  3,
+		EnforceTier:        "fiber",
 		RequirePostQuantum: true,
 	}, fx.NowUnixS)
-	if repNoHook.OverallValid {
-		t.Fatalf("expected hybrid receipt without VerifyMlDsa65 hook to fail under RequirePostQuantum")
+	if !repReal.OverallValid || !repReal.PostQuantumVerified {
+		t.Fatalf("expected real Rust hybrid ML-DSA-65 bundle to verify in Go, valid=%v pq=%v failures=%v",
+			repReal.OverallValid, repReal.PostQuantumVerified, repReal.FailureReasons)
 	}
 
-	hookCalls := 0
-	repWithHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
+	flipFirstByte := func(h string) string {
+		b, _ := hex.DecodeString(h[:2])
+		b[0] ^= 0x01
+		return hex.EncodeToString(b) + h[2:]
+	}
+
+	// Flipping 1 byte in an ML-DSA-65 receipt signature MUST fail closed even while Ed25519 stays valid!
+	tamperedPq := fx.HybridPqTokyoBundle
+	tamperedPq.Receipts = append([]AnchorReceipt(nil), fx.HybridPqTokyoBundle.Receipts...)
+	tamperedPq.Receipts[0].AnchorPqSignatureHex = flipFirstByte(tamperedPq.Receipts[0].AnchorPqSignatureHex)
+	repTamp := VerifyProof(tamperedPq, fx.HybridPqGrid, VerificationPolicy{
 		AllowSoftwareDev:   true,
-		MaxByzantine:       1,
-		MinAnchors:         5,
+		MaxByzantine:       0,
+		MinAnchors:         len(tamperedPq.Receipts),
 		MinCloudProviders:  3,
 		RequirePostQuantum: true,
-		VerifyMlDsa65: func(pk string, msg []byte, sig string) bool {
-			hookCalls++
-			return len(pk) == 1952*2 && len(msg) == 32 && len(sig) == 3309*2
-		},
 	}, fx.NowUnixS)
-	if !repWithHook.OverallValid || !repWithHook.PostQuantumVerified || hookCalls != len(pqBundle.Receipts) {
-		t.Fatalf("expected hybrid PQ verification to pass, valid=%v pq=%v calls=%d failures=%v",
-			repWithHook.OverallValid, repWithHook.PostQuantumVerified, hookCalls, repWithHook.FailureReasons)
+	if repTamp.OverallValid {
+		t.Fatalf("expected 1-byte ML-DSA-65 tamper to fail closed")
 	}
 
-	repBadHook := VerifyProof(pqBundle, pqGrid, VerificationPolicy{
-		AllowSoftwareDev:   true,
-		MaxByzantine:       1,
-		MinAnchors:         5,
-		MinCloudProviders:  3,
-		RequirePostQuantum: true,
-		VerifyMlDsa65:      func(string, []byte, string) bool { return false },
-	}, fx.NowUnixS)
-	if repBadHook.OverallValid || repBadHook.PostQuantumVerified {
-		t.Fatalf("expected failing ML-DSA-65 verifier callback to reject bundle")
+	// 4. REAL Rust-generated hybrid PQ SignedNetworkRegistry, AnchorEndorsement & CoarseJurisdictionLease!
+	if err := VerifySignedRegistryWithPQ(fx.HybridPqSignedRegistry, fx.HybridPqRootPKHex, fx.HybridPqRootPqPKHex, true, fx.NowUnixS); err != nil {
+		t.Fatalf("expected real Rust hybrid PQ registry to verify in Go: %v", err)
+	}
+	tamperedReg := fx.HybridPqSignedRegistry
+	tamperedReg.OperatorPqSignatureHex = flipFirstByte(tamperedReg.OperatorPqSignatureHex)
+	if err := VerifySignedRegistryWithPQ(tamperedReg, fx.HybridPqRootPKHex, fx.HybridPqRootPqPKHex, true, fx.NowUnixS); err == nil {
+		t.Fatalf("expected tampered hybrid PQ registry to fail")
 	}
 
-	// 4. Lease rejects unknown sig_alg fail-closed!
+	if err := VerifyAnchorEndorsementWithPQ(fx.HybridPqEndorsement, fx.HybridPqRootPKHex, fx.HybridPqRootPqPKHex, true, fx.NowUnixS); err != nil {
+		t.Fatalf("expected real Rust hybrid PQ endorsement to verify in Go: %v", err)
+	}
+	tamperedEnd := fx.HybridPqEndorsement
+	tamperedEnd.RootPqSignatureHex = flipFirstByte(tamperedEnd.RootPqSignatureHex)
+	if err := VerifyAnchorEndorsementWithPQ(tamperedEnd, fx.HybridPqRootPKHex, fx.HybridPqRootPqPKHex, true, fx.NowUnixS); err == nil {
+		t.Fatalf("expected tampered hybrid PQ endorsement to fail")
+	}
+
+	if err := VerifyCoarseJurisdictionLease(fx.HybridPqTokyoLease, fx.HybridPqLeaseIssuerPKHex, LeaseVerificationOptions{
+		RequiredAllowedJurisdiction: "JP-TOKYO",
+		RequiredExcludedRegion:      "CN",
+		RequireHardwareAttested:     false,
+		NowUnixS:                    fx.NowUnixS + 10,
+		PinnedIssuerPqPublicKeyHex:  fx.HybridPqLeaseIssuerPqPK,
+		RequirePostQuantum:          true,
+	}); err != nil {
+		t.Fatalf("expected real Rust hybrid PQ lease to verify in Go: %v", err)
+	}
+	tamperedPqLease := fx.HybridPqTokyoLease
+	tamperedPqLease.IssuerPqSignatureHex = flipFirstByte(tamperedPqLease.IssuerPqSignatureHex)
+	if err := VerifyCoarseJurisdictionLease(tamperedPqLease, fx.HybridPqLeaseIssuerPKHex, LeaseVerificationOptions{
+		RequireHardwareAttested:    false,
+		NowUnixS:                   fx.NowUnixS + 10,
+		PinnedIssuerPqPublicKeyHex: fx.HybridPqLeaseIssuerPqPK,
+		RequirePostQuantum:         true,
+	}); err == nil {
+		t.Fatalf("expected tampered hybrid PQ lease to fail")
+	}
+
+	// 5. Lease rejects unknown sig_alg fail-closed!
 	badLease, err := DecodeLeaseHeader(fx.HonestTokyoLeaseHeader)
 	if err != nil {
 		t.Fatalf("decode lease: %v", err)

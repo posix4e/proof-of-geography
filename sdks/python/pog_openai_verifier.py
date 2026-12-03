@@ -5,7 +5,12 @@ Usage:
     from openai import OpenAI
     from sdks.python.pog_openai_verifier import PogVerifiedHttpClient
 
-    http_client = PogVerifiedHttpClient(expected_image_digest="sha256:...")
+    http_client = PogVerifiedHttpClient(
+        expected_image_digest="sha256:...",
+        anchor_grid="config/public_anchors.json",
+        require_pq_tls=True,
+        require_geo_quorum=True,
+    )
     client = OpenAI(
         base_url="https://llm.proofofgeography.com/v1",
         api_key="pog-public-demo",
@@ -20,8 +25,9 @@ Usage:
     print(http_client.last_report)
 
 Verifies on THAT VERY SAME SDK CALL (no second inference, no second TLS session):
-  1. Real TLS 1.3 connection with CA verification + RFC 8446 §7.5 Exported Keying Material
-     (`EXPORTER-pog-inference-v1`, 32 bytes) and leaf cert SHA-256.
+  1. Real TLS 1.3 connection with CA verification, negotiated hybrid PQ key exchange
+     (`X25519MLKEM768` via `require_pq_tls=True`), RFC 8446 §7.5 Exported Keying Material
+     (`EXPORTER-pog-inference-v1`, 32 bytes), and leaf cert SHA-256.
   2. Live Google Confidential Space Intel TDX RS256 OIDC JWT against official Google JWKS
      (`hwmodel == GCP_INTEL_TDX`, `secboot == true`, `dbgstat == disabled-since-boot`,
       empty `cmd_override`, pinned `submods.container.image_digest`, `eat_nonce` binding `prover_pk`).
@@ -29,7 +35,8 @@ Verifies on THAT VERY SAME SDK CALL (no second inference, no second TLS session)
   4. Fresh caller `X-PoG-Client-Nonce` + privacy-preserving blinded SHA-256 commitments over the
      EXACT raw HTTP request bytes and EXACT delivered OpenAI JSON response bytes.
   5. Pinned redistributable CPU-only model weights/tokenizer/license (`Qwen2.5-0.5B-Instruct`, Apache-2.0).
-  6. Strictly SEPARATE geographic proof status (never counting prover or SoftwareDev anchors).
+  6. Strictly SEPARATE multi-cloud hardware TEE geographic proof verification (`pog_verifier`,
+     including native zero-dep FIPS 204 `ML-DSA-65` hybrid PQ receipts under `require_post_quantum=True`).
 """
 
 from __future__ import annotations
@@ -44,13 +51,15 @@ import ssl
 import time
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from OpenSSL import SSL as OpenSSL_SSL
+from OpenSSL._util import ffi as _openssl_ffi, lib as _openssl_lib
 
 GCP_CS_ISSUER = "https://confidentialcomputing.googleapis.com"
 GCP_CS_JWKS_URI = (
@@ -272,6 +281,23 @@ def _ssl_io(raw_sock: socket.socket, fn: Any, timeout: float) -> Any:
                 raise TimeoutError("TLS write timed out")
 
 
+def _negotiated_tls_group(conn: OpenSSL_SSL.Connection) -> str:
+    """Return the negotiated TLS 1.3 key exchange group name (e.g. 'X25519MLKEM768', 'X25519')."""
+    try:
+        if hasattr(_openssl_lib, "SSL_get0_group_name"):
+            raw = _openssl_lib.SSL_get0_group_name(conn._ssl)
+            if raw != _openssl_ffi.NULL:
+                return _openssl_ffi.string(raw).decode("ascii", errors="replace")
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _is_pq_hybrid_group(group_name: str) -> bool:
+    u = group_name.upper()
+    return "MLKEM" in u or "KYBER" in u
+
+
 def _https_raw_tls13_exchange(
     host: str,
     port: int,
@@ -282,8 +308,8 @@ def _https_raw_tls13_exchange(
     verify_tls: bool = True,
     cafile: Optional[str] = None,
     timeout: float = 60.0,
-) -> Tuple[int, Dict[str, str], bytes, str, str, str]:
-    """Perform ONE real OpenSSL TLS 1.3 HTTP/1.1 exchange and export RFC 8446 §7.5 EKM."""
+) -> Tuple[int, Dict[str, str], bytes, str, str, str, str]:
+    """Perform ONE real OpenSSL TLS 1.3 HTTP/1.1 exchange and export RFC 8446 §7.5 EKM + key-exchange group."""
     ctx = OpenSSL_SSL.Context(OpenSSL_SSL.TLS_CLIENT_METHOD)
     ctx.set_min_proto_version(OpenSSL_SSL.TLS1_3_VERSION)
     if verify_tls:
@@ -335,6 +361,7 @@ def _https_raw_tls13_exchange(
         leaf_der = peer_x509.public_bytes(serialization.Encoding.DER)
         leaf_sha256_hex = hashlib.sha256(leaf_der).hexdigest()
         ekm_hex = conn.export_keying_material(TLS_EXPORTER_LABEL, 32).hex()
+        tls_group = _negotiated_tls_group(conn)
 
         req_lines = [f"{method} {path} HTTP/1.1", f"Host: {host}", "Connection: close"]
         has_cl = False
@@ -386,22 +413,37 @@ def _https_raw_tls13_exchange(
     body_bytes = raw_resp[sep + 4 :]
     if "chunked" in resp_headers.get("transfer-encoding", "").lower():
         body_bytes = _decode_chunked_bytes(body_bytes)
-    return status_code, resp_headers, body_bytes, ekm_hex, leaf_sha256_hex, proto
+    return status_code, resp_headers, body_bytes, ekm_hex, leaf_sha256_hex, proto, tls_group
 
 
 @dataclass
 class PogVerifyingTransport(httpx.BaseTransport):
-    """httpx transport hooking directly into an unmodified OpenAI SDK call for full TLS 1.3 EKM + Intel TDX verification."""
+    """httpx transport hooking directly into an unmodified OpenAI SDK call for full TLS 1.3 EKM + PQ TLS + Intel TDX + PoG quorum verification."""
 
     expected_image_digest: Optional[str] = None
     expected_audience: str = LLM_DEMO_AUDIENCE
+    anchor_grid: Optional[Union[Dict[str, Any], str, Path]] = None
     strict: bool = True
     verify_tls: bool = True
+    require_pq_tls: bool = False
+    require_geo_quorum: bool = False
+    require_post_quantum: bool = False
     allow_dev_tee_local_test: bool = False
     jwks_url: str = GCP_CS_JWKS_URI
     last_report: Optional[Dict[str, Any]] = field(default=None, init=False)
     last_evidence: Optional[Dict[str, Any]] = field(default=None, init=False)
     _cached_jwks: Optional[Dict[str, Any]] = field(default=None, init=False)
+    _loaded_grid: Optional[Dict[str, Any]] = field(default=None, init=False)
+
+    def _get_anchor_grid(self) -> Optional[Dict[str, Any]]:
+        if self.anchor_grid is None:
+            return None
+        if self._loaded_grid is None:
+            if isinstance(self.anchor_grid, dict):
+                self._loaded_grid = self.anchor_grid
+            else:
+                self._loaded_grid = json.loads(Path(self.anchor_grid).read_text(encoding="utf-8"))
+        return self._loaded_grid
 
     def _get_google_jwks(self) -> Dict[str, Any]:
         if self._cached_jwks is None:
@@ -427,7 +469,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
             client_nonce = secrets.token_hex(32)
             headers.append(("X-PoG-Client-Nonce", client_nonce))
 
-        status, resp_headers, resp_body, ekm_hex, leaf_sha256_hex, proto = _https_raw_tls13_exchange(
+        status, resp_headers, resp_body, ekm_hex, leaf_sha256_hex, proto, tls_group = _https_raw_tls13_exchange(
             host=host,
             port=port,
             method=request.method.upper(),
@@ -444,7 +486,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
                 raise PogVerificationError("Response missing X-PoG-Receipt-Id or X-PoG-Commitment-Salt")
 
             # Fetch full evidence bundle (zero prompt/output plaintext!) over HTTPS.
-            ev_status, _, ev_bytes, _, _, _ = _https_raw_tls13_exchange(
+            ev_status, _, ev_bytes, _, _, _, _ = _https_raw_tls13_exchange(
                 host=host,
                 port=port,
                 method="GET",
@@ -464,6 +506,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
                 salt_hex=salt_hex,
                 tls_ekm_hex=ekm_hex,
                 leaf_sha256_hex=leaf_sha256_hex,
+                tls_group=tls_group,
                 raw_req=req_body,
                 raw_resp=resp_body,
             )
@@ -472,6 +515,8 @@ class PogVerifyingTransport(httpx.BaseTransport):
                 "client_nonce_hex": client_nonce,
                 "commitment_salt_hex": salt_hex,
                 "tls_exporter_ekm_hex": ekm_hex,
+                "tls_key_exchange_group": tls_group,
+                "tls_post_quantum_hybrid": _is_pq_hybrid_group(tls_group),
                 "server_cert_sha256_hex": leaf_sha256_hex,
                 "expected_tls_connection_request_seq": 1,
                 "raw_request_body": req_body.decode("utf-8", errors="replace"),
@@ -485,6 +530,14 @@ class PogVerifyingTransport(httpx.BaseTransport):
             if self.strict and not report["inference_tee_verified"]:
                 raise PogVerificationError(
                     f"End-to-end Verified LLM check FAILED: {report['inference_failure_reasons']}"
+                )
+            if self.require_pq_tls and not report["tls_post_quantum_hybrid"]:
+                raise PogVerificationError(
+                    f"Post-quantum hybrid TLS 1.3 (X25519MLKEM768) required, negotiated {tls_group!r}"
+                )
+            if self.require_geo_quorum and not report["geographic_proof_verified"]:
+                raise PogVerificationError(
+                    f"Production multi-cloud geographic quorum required and failed: {report['geographic_failure_reasons']}"
                 )
 
         return httpx.Response(
@@ -502,6 +555,7 @@ class PogVerifyingTransport(httpx.BaseTransport):
         salt_hex: str,
         tls_ekm_hex: str,
         leaf_sha256_hex: str,
+        tls_group: str,
         raw_req: bytes,
         raw_resp: bytes,
     ) -> Dict[str, Any]:
@@ -605,22 +659,85 @@ class PogVerifyingTransport(httpx.BaseTransport):
         pog_bundle = evidence.get("pog_proof_bundle")
         geo_verified = False
         geo_status = "insufficient_production_hardware_anchors"
+        proven_vac_km: Optional[float] = None
+        verified_receipts = 0
+        distinct_clouds = 0
+        distinct_countries = 0
+        post_quantum_receipts_verified = False
+        grid = self._get_anchor_grid()
         if pog_bundle is None:
             geo_failures.append(
                 "No production multi-cloud hardware TEE anchor quorum attached yet; server geographic location remains UNPROVEN (separate from verified inference TEE)."
             )
-        else:
+        elif grid is None:
             geo_failures.append(
-                "Run `pog-cli verify-llm-evidence` with a pinned production AnchorGrid to verify multi-cloud Vacuum c0 geographic quorum offline."
+                "Pass anchor_grid='config/public_anchors.json' to PogVerifiedHttpClient (or run `pog-cli verify-llm-evidence`) to verify multi-cloud Vacuum c0 geographic quorum offline."
             )
+        else:
+            try:
+                from pog_verifier import VerificationPolicy, verify_proof
+            except ImportError:
+                from .pog_verifier import VerificationPolicy, verify_proof
 
+            # Bind attached PoG bundle strictly to THIS enclave's attested key & receipt commitment!
+            b_pk = str((pog_bundle.get("prover_quote") or {}).get("public_key_hex") or "").lower()
+            b_epoch = str(pog_bundle.get("epoch_challenge_hex") or "").lower()
+            r_epoch = str(receipt.get("pog_epoch_challenge_hex") or "").lower()
+            r_bundle_hash = str(receipt.get("pog_bundle_hash_hex") or "").strip().lower()
+            anchor_pks = {
+                str(a.get("anchor_id") or ""): str(a.get("public_key_hex") or "").strip().lower()
+                for a in (grid.get("anchors") or [])
+            }
+            self_anchored = any(
+                anchor_pks.get(str(rcpt.get("anchor_id") or "")) == prover_pk_hex
+                for rcpt in (pog_bundle.get("receipts") or [])
+            )
+            if not r_bundle_hash:
+                geo_failures.append("signed receipt missing pog_bundle_hash_hex commitment")
+            elif b_pk != prover_pk_hex:
+                geo_failures.append("pog_proof_bundle prover public_key_hex does not match inference enclave key")
+            elif r_epoch and b_epoch != r_epoch:
+                geo_failures.append("pog_proof_bundle epoch_challenge_hex does not match signed receipt commitment")
+            elif self_anchored:
+                geo_failures.append("prover cannot count itself as its own geographic anchor (self-anchor rejected)")
+            else:
+                geo_pol = VerificationPolicy(
+                    allow_software_dev=self.allow_dev_tee_local_test,
+                    max_byzantine=1,
+                    min_anchors=4,
+                    min_cloud_providers=2,
+                    enforce_tier="vacuum",
+                    require_post_quantum=self.require_post_quantum,
+                )
+                geo_rep = verify_proof(pog_bundle, grid, geo_pol, now_unix_s=now_s)
+                verified_receipts = geo_rep.verified_receipts
+                distinct_clouds = geo_rep.distinct_clouds
+                distinct_countries = geo_rep.distinct_countries
+                post_quantum_receipts_verified = geo_rep.post_quantum_verified
+                if geo_rep.tier1a_vacuum.feasible:
+                    proven_vac_km = geo_rep.tier1a_vacuum.proven_max_radius_km
+                if geo_rep.overall_valid and (geo_rep.hardware_attested or self.allow_dev_tee_local_test):
+                    geo_verified = True
+                    geo_status = "verified_production_hardware_quorum"
+                else:
+                    geo_status = geo_rep.proof_status
+                    geo_failures.extend(geo_rep.failure_reasons)
+
+        tls_pq_hybrid = _is_pq_hybrid_group(tls_group)
         return {
             "endpoint_url": endpoint_url,
             "inference_tee_verified": (len(inf_failures) == 0 and hw_ok and tls_ok and commit_ok and model_ok),
             "geographic_proof_verified": geo_verified,
             "geographic_proof_status": geo_status,
+            "proven_vacuum_max_radius_km": proven_vac_km,
+            "verified_receipt_count": verified_receipts,
+            "distinct_clouds": distinct_clouds,
+            "distinct_countries": distinct_countries,
+            "post_quantum_receipts_verified": post_quantum_receipts_verified,
             "hardware_tee_verified": hw_ok,
             "tls_channel_binding_verified": tls_ok,
+            "tls_key_exchange_group": tls_group,
+            "tls_post_quantum_hybrid": tls_pq_hybrid,
             "request_output_commitments_verified": commit_ok,
             "model_runtime_pinned_verified": model_ok,
             "prover_pk_hex": prover_pk_hex,
@@ -635,20 +752,28 @@ class PogVerifyingTransport(httpx.BaseTransport):
 
 
 class PogVerifiedHttpClient(httpx.Client):
-    """Drop-in `http_client=` for `openai.OpenAI(...)` verifying TLS 1.3 EKM + Intel TDX on that exact SDK call."""
+    """Drop-in `http_client=` for `openai.OpenAI(...)` verifying TLS 1.3 EKM + PQ TLS + Intel TDX + PoG quorum on that exact SDK call."""
 
     def __init__(
         self,
         expected_image_digest: Optional[str] = None,
+        anchor_grid: Optional[Union[Dict[str, Any], str, Path]] = None,
         strict: bool = True,
         verify_tls: bool = True,
+        require_pq_tls: bool = False,
+        require_geo_quorum: bool = False,
+        require_post_quantum: bool = False,
         allow_dev_tee_local_test: bool = False,
         **kwargs: Any,
     ) -> None:
         self._pog_transport = PogVerifyingTransport(
             expected_image_digest=expected_image_digest,
+            anchor_grid=anchor_grid,
             strict=strict,
             verify_tls=verify_tls,
+            require_pq_tls=require_pq_tls,
+            require_geo_quorum=require_geo_quorum,
+            require_post_quantum=require_post_quantum,
             allow_dev_tee_local_test=allow_dev_tee_local_test,
         )
         super().__init__(transport=self._pog_transport, **kwargs)

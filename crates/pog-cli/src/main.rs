@@ -1887,6 +1887,90 @@ fn run_export_sdk_fixture(grid_path: &PathBuf, out: &PathBuf) -> Result<()> {
         now,
     )?;
 
+    // Also export real Rust-signed hybrid post-quantum (Ed25519+ML-DSA-65 + X25519+ML-KEM-768)
+    // vectors so TypeScript, Python, and Go SDKs verify real FIPS 204 ML-DSA-65 signatures byte-for-byte!
+    let mut pq_anchor_kps: HashMap<String, MlDsa65Keypair> = HashMap::new();
+    let mut pq_anchors: Vec<AnchorDescriptor> = Vec::new();
+    for r in &honest_bundle.receipts {
+        if let Some(a) = grid.by_id(&r.anchor_id) {
+            let pq_kp = MlDsa65Keypair::generate()?;
+            let mut a_pq = a.clone();
+            a_pq.pq_public_key_hex = Some(pq_kp.public_key_hex());
+            pq_anchors.push(a_pq);
+            pq_anchor_kps.insert(r.anchor_id.clone(), pq_kp);
+        }
+    }
+    let hybrid_pq_grid = AnchorGrid {
+        version: grid.version.clone(),
+        grid_name: format!("{}-pq-hybrid", grid.grid_name),
+        description: "Hybrid Ed25519+ML-DSA-65 cross-language SDK test grid".into(),
+        anchors: pq_anchors,
+    };
+    let mut hybrid_pq_bundle = honest_bundle.clone();
+    for r in &mut hybrid_pq_bundle.receipts {
+        let sk = &keys[&r.anchor_id];
+        let pq_kp = &pq_anchor_kps[&r.anchor_id];
+        r.sign_hybrid(sk, pq_kp, pog_proto::KemAlgorithm::X25519MlKem768)?;
+    }
+    let mut pq_verify_pol = lease_pol.clone();
+    pq_verify_pol.require_post_quantum = true;
+    let pq_rep = verify_proof_bundle(&hybrid_pq_bundle, &hybrid_pq_grid, &pq_verify_pol, now)?;
+    if !pq_rep.overall_valid || !pq_rep.post_quantum_verified {
+        anyhow::bail!(
+            "internal error: exported hybrid PQ bundle failed Rust self-verification: {:?}",
+            pq_rep.failure_reasons
+        );
+    }
+
+    let pq_root_sk = SigningKey::from_bytes(&[0x53u8; 32]);
+    let pq_root_pk_hex = hex::encode(pq_root_sk.verifying_key().to_bytes());
+    let pq_root_mldsa = MlDsa65Keypair::generate()?;
+    let pq_root_pq_pk_hex = pq_root_mldsa.public_key_hex();
+    let hybrid_pq_signed_registry = SignedNetworkRegistry::sign_new_hybrid(
+        "proofofgeography.com",
+        "jperla",
+        hybrid_pq_grid.clone(),
+        now.saturating_sub(60),
+        86_400,
+        &pq_root_sk,
+        &pq_root_mldsa,
+    )?;
+    hybrid_pq_signed_registry.verify_with_pq(
+        Some(&pq_root_pk_hex),
+        Some(&pq_root_pq_pk_hex),
+        true,
+        now,
+    )?;
+
+    let first_pq_anchor = &hybrid_pq_grid.anchors[0];
+    let hybrid_pq_endorsement = AnchorEndorsement::sign_new_hybrid(
+        "proofofgeography.com",
+        &first_pq_anchor.anchor_id,
+        &first_pq_anchor.public_key_hex,
+        first_pq_anchor.pq_public_key_hex.clone().unwrap_or_default(),
+        first_pq_anchor.location.lat,
+        first_pq_anchor.location.lon,
+        now.saturating_sub(60),
+        86_400,
+        &pq_root_sk,
+        &pq_root_mldsa,
+    )?;
+    hybrid_pq_endorsement.verify_with_pq(&pq_root_pk_hex, Some(&pq_root_pq_pk_hex), true, now)?;
+
+    let lease_issuer_pq = MlDsa65Keypair::generate()?;
+    let lease_issuer_pq_pk_hex = lease_issuer_pq.public_key_hex();
+    let mut hybrid_pq_lease = honest_lease.clone();
+    hybrid_pq_lease.sign_hybrid(&lease_issuer_sk, &lease_issuer_pq)?;
+    hybrid_pq_lease.verify(
+        &lease_issuer_pk_hex,
+        Some(&honest_kp.public_key_hex()),
+        Some("JP-TOKYO"),
+        Some("CN"),
+        false,
+        now + 10,
+        Some(10),
+    )?;
+
     let fixture = json!({
         "now_unix_s": now,
         "grid": grid,
@@ -1894,7 +1978,16 @@ fn run_export_sdk_fixture(grid_path: &PathBuf, out: &PathBuf) -> Result<()> {
         "spoofed_singapore_header": spoof_bundle.to_header_value()?,
         "lease_issuer_pk_hex": lease_issuer_pk_hex,
         "honest_tokyo_lease": honest_lease,
-        "honest_tokyo_lease_header": honest_lease.to_header_value()?
+        "honest_tokyo_lease_header": honest_lease.to_header_value()?,
+        "hybrid_pq_grid": hybrid_pq_grid,
+        "hybrid_pq_tokyo_bundle": hybrid_pq_bundle,
+        "hybrid_pq_root_pk_hex": pq_root_pk_hex,
+        "hybrid_pq_root_pq_pk_hex": pq_root_pq_pk_hex,
+        "hybrid_pq_signed_registry": hybrid_pq_signed_registry,
+        "hybrid_pq_endorsement": hybrid_pq_endorsement,
+        "hybrid_pq_lease_issuer_pk_hex": lease_issuer_pk_hex,
+        "hybrid_pq_lease_issuer_pq_pk_hex": lease_issuer_pq_pk_hex,
+        "hybrid_pq_tokyo_lease": hybrid_pq_lease
     });
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
