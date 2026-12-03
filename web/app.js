@@ -48,8 +48,8 @@
 
   // --- Initialize Leaflet Map ---
   const map = L.map("map", {
-    center: [32, -25],
-    zoom: 3,
+    center: [28, -18],
+    zoom: 2,
     minZoom: 1,
     maxZoom: 12,
     zoomControl: false,
@@ -60,11 +60,11 @@
   L.control.zoom({ position: "topright" }).addTo(map);
 
   L.tileLayer(
-    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     { attribution: "Tiles &copy; Esri &mdash; Proof of Geography", maxZoom: 16 }
   ).addTo(map);
   L.tileLayer(
-    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+    "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
     { maxZoom: 16, opacity: 0.72 }
   ).addTo(map);
 
@@ -997,7 +997,7 @@
         anchor: a,
         badge: tb,
         rttText: rttVal !== null ? `${rttVal.toFixed(1)} ms` : "ready",
-        rttColor: isViol ? "#fda4af" : "var(--cyan)",
+        rttColor: isViol ? "#912f24" : "var(--cyan)",
         metaText,
         barPct: pct,
         barColor: tb.color,

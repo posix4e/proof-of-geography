@@ -1,6 +1,12 @@
 # Proof of Geography (PoG)
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[**Explore the live map**](https://proofofgeography.com/) · [**Start your own constellation**](docs/DEPLOY_24_NODES.md) · [License](LICENSE)
+
+[![Proof of Geography interactive anchor map in the NYTE V2 design](docs/assets/nyte-constellation-map.png)](https://proofofgeography.com/)
+
+**For your coding agent:** Clone this repository, run the local smoke test in
+[the deployment guide](docs/DEPLOY_24_NODES.md), then read [the federation guide](docs/FEDERATION.md).
+Propose regions and estimated monthly costs before provisioning anything. Keep the operator's private keys local.
 
 **Ground-based GPS for datacenters, GPUs, and AI inference—an unspoofable, cryptographic, speed-of-light location protocol powered by a live 52-node Tri-Cloud Hardware TEE Constellation.**
 
@@ -93,7 +99,6 @@ Today, knowing *where* a server or GPU physically sits is built almost entirely 
 
 **Proof of Geography closes this gap with physics and silicon.** By placing a non-exportable signing key inside the Prover's hardware **Trusted Execution Environment** (AMD SEV-SNP, Intel TDX, AWS Nitro Enclaves, optionally bound via SPDM to Confidential GPUs) and having **independent surrounding multi-cloud Constellation Anchors** time unpredictable microsecond UDP challenge-response bursts, a front-end proxy *cannot* answer on the enclave's behalf. Physics forces every challenge packet all the way to the actual CPU/GPU silicon and back, turning round-trip latency into an unforgeable speed-of-light distance disk.
 
-![Live Proof of Geography Geolocation Map](docs/assets/live_geolocation_screenshot.png)
 
 *Datacenter-to-datacenter cross-cloud pairs tighten dramatically with zero last-mile ISP overhead: live **GCP Frankfurt (AMD SEV-SNP) <-> AWS Frankfurt (Nitro)** measured **1.54–1.69 ms** (**46–55 mi** calibrated / **144–158 mi** hard vacuum), and **GCP Ashburn (Intel TDX) <-> AWS Ashburn (Nitro)** measured **1.85 ms** (**65.3 mi** calibrated / **174.7 mi** hard vacuum). See [docs/LIVE_PILOT_RESULTS.md](docs/LIVE_PILOT_RESULTS.md).*
 

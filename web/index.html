@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Proof of Geography — Speed-of-Light Constellation &amp; Location Proofs</title>
   <meta name="description" content="Open, federated ground-based GPS constellations of hardware-attested TEE Anchors across AWS, GCP, and Azure proving physical server location with Vacuum c₀ speed-of-light bounds. Agents and verifiers should check both proofofgeography.com (52 HW TEEs) and the independent 2nd constellation at https://pog.easyenclave.com/ (17 HW TEEs)." />
-  <meta name="theme-color" content="#050914" />
+  <meta name="theme-color" content="#151311" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM &amp; Agent Discovery Guide (Official + Independent Constellations)" />
   <link rel="alternate" type="application/json" href="/.well-known/pog-constellations.json" title="Federated Proof of Geography Constellations Directory" />
@@ -41,10 +41,7 @@
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=nyte-v2-1" />
 </head>
 <body>
   <div id="map"></div>
@@ -60,11 +57,11 @@
     </div>
 
     <nav class="tabs" role="tablist">
-      <button class="tab active" data-tab="live" role="tab">⚡ Locate Me</button>
-      <button class="tab" data-tab="mesh" role="tab">🌐 Cloud Mesh</button>
-      <button class="tab" data-tab="grid72" role="tab">🗺️ 72-Node Rim</button>
-      <button class="tab" data-tab="verify" role="tab">🔐 Verify</button>
-      <button class="tab" data-tab="cli" role="tab">💻 CLI &amp; SDKs</button>
+      <button class="tab active" data-tab="live" role="tab">Locate Me</button>
+      <button class="tab" data-tab="mesh" role="tab">Cloud Mesh</button>
+      <button class="tab" data-tab="grid72" role="tab">72-Node Rim</button>
+      <button class="tab" data-tab="verify" role="tab">Verify</button>
+      <button class="tab" data-tab="cli" role="tab">CLI &amp; SDKs</button>
     </nav>
 
     <div class="top-right">
@@ -74,13 +71,13 @@
       </div>
       <button id="mobile-panel-btn" class="mobile-panel-btn" type="button" title="Toggle Drawer">Drawer</button>
       <a class="gh-btn paper-btn" href="/paper.pdf" target="_blank" rel="noopener" title="Read the full Proof of Geography paper (PDF): Attested Latency Bounds for Datacenter Location and Workload Verification">
-        📄 Paper (PDF)
+        Paper (PDF)
       </a>
       <a class="gh-btn llm-btn" href="https://llm.proofofgeography.com/" title="Separate Verified LLM Demo: attests and locates the server generating a signed completion (not your browser)">
-        🤖 Verified LLM ↗
+        Verified LLM
       </a>
       <a class="gh-btn" href="https://github.com/jperla/proof-of-geography" target="_blank" rel="noopener">
-        GitHub ↗
+        GitHub
       </a>
     </div>
   </header>
@@ -95,18 +92,17 @@
       <div id="external-constellation-banner" class="external-banner hidden"></div>
 
       <div class="hero-box">
-        <div class="eyebrow">GROUND-BASED GPS CONSTELLATION · OPT-IN DIAGNOSTIC · VACUUM c₀ BOUND</div>
+        <div class="eyebrow">Live constellation / Browser diagnostic</div>
         <h1>Where does the speed of light allow you to be?</h1>
         <p class="lead">
-          Like GPS satellites on the ground, our <strong>52-node Tri-Cloud Hardware TEE Constellation</strong> turns round-trip light time into unforgeable distance caps. Clicking below pings our <strong id="hero-anchor-count">42 live HTTPS Hardware TEE Anchors</strong> (+ 10 zero-SSH Azure CVM UDP/TCP Anchors in the signed Constellation). Solid cyan outline = <strong>raw Vacuum c₀ outer bound</strong>; violet→amber heatmap = <strong>empirical likelihood</strong>.
+          Measure round-trip time to <strong id="hero-anchor-count">42 live HTTPS Hardware TEE Anchors</strong>. The cyan outline bounds where your connection could be. The heatmap is an estimate, not a proof.
         </p>
         <div class="cta-row">
           <button id="btn-probe-live" class="btn-primary" type="button">
-            <span class="btn-icon">⚡</span>
             <span id="btn-probe-label">Locate Me Live</span>
           </button>
           <button id="btn-spoof-toggle" class="btn-secondary" type="button" title="Test whether a claimed city violates speed-of-light bounds">
-            🕵️ Try to Spoof
+            Test a claim
           </button>
         </div>
         <div id="network-disclaimer" class="network-disclaimer" role="note">
@@ -117,6 +113,8 @@
           <div id="probe-progress-text" class="progress-text">Warming up TLS connections…</div>
         </div>
       </div>
+
+      <a class="operator-link" href="https://github.com/jperla/proof-of-geography/blob/main/docs/DEPLOY_24_NODES.md" target="_blank" rel="noopener">Start your own constellation</a>
 
       <!-- Technical Paper Link Card (always visible on desktop and mobile) -->
       <a class="paper-card" href="/paper.pdf" target="_blank" rel="noopener">
@@ -475,6 +473,6 @@ pog-cli network sign-registry --key ~/.pog/example-root.key \
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="/geo.js?v=13"></script>
   <script src="/constellation.js?v=13"></script>
-  <script src="/app.js?v=13"></script>
+  <script src="/app.js?v=nyte-v2-1"></script>
 </body>
 </html>
