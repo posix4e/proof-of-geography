@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Boot pog-tdx-os BOOTX64.EFI directly inside an Intel TDX Trust Domain (zero Linux, zero relay).
+#
+# Usage:
+#   ./scripts/run-tdx [tdx|dev] [executable]
+
+mode="${1:-tdx}"
+name="${2:-pog-tdx-os}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+efi="$here/.lake/build/efi/${mode}/${name}/BOOTX64.EFI"
+[[ -r "$efi" ]] || { echo "run-tdx: missing $efi (run ./scripts/build-efi $mode $name)" >&2; exit 2; }
+
+qemu="${SILO_QEMU:-qemu-system-x86_64}"
+qgs="${SILO_TDX_QGS:-/var/run/tdx-qgs/qgs.socket}"
+
+case "$mode" in
+  tdx)
+    tdvf="${SILO_TDVF:-/home/tdx2/src/tdvf-build/edk2/Build/IntelTdx/RELEASE_GCC/FV/OVMF.fd}"
+    [[ -r "$tdvf" ]] || tdvf="/usr/share/ovmf/OVMF.fd"
+    domain="{\"qom-type\":\"tdx-guest\",\"id\":\"tdx0\",\"quote-generation-socket\":{\"type\":\"unix\",\"path\":\"$qgs\"}}"
+    args=(-machine "q35,kernel_irqchip=split,confidential-guest-support=tdx0,hpet=off" -accel kvm -cpu "host,-avx10"
+          -object "$domain" -bios "$tdvf")
+    devices="disable-legacy=on,iommu_platform=on"
+    ;;
+  dev)
+    code="${SILO_OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
+    vars="${SILO_OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}"
+    args=(-machine q35 -accel tcg -cpu max
+          -drive "if=pflash,unit=0,format=raw,readonly=on,file=$code"
+          -drive "if=pflash,unit=1,format=raw,snapshot=on,file=$vars")
+    devices="disable-legacy=on"
+    ;;
+  *)
+    echo "usage: scripts/run-tdx [tdx|dev] [executable]" >&2
+    exit 2
+    ;;
+esac
+
+esp="$(mktemp -d "${TMPDIR:-/tmp}/pog-tdx-esp.XXXXXXXX")"
+child=''
+cleanup() {
+  if [[ -n "$child" ]]; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi
+  rm -rf -- "$esp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir -p "$esp/EFI/BOOT"
+cp "$efi" "$esp/EFI/BOOT/BOOTX64.EFI"
+
+net="user,id=net0,ipv4=on,hostfwd=tcp:127.0.0.1:7443-10.0.2.15:7443,hostfwd=tcp:127.0.0.1:7445-10.0.2.15:7445,hostfwd=udp:127.0.0.1:40000-10.0.2.15:40000"
+
+"$qemu" "${args[@]}" -nodefaults -m 1G -smp 1 -display none -monitor none -serial stdio -no-reboot \
+  -drive "if=none,id=esp,format=raw,readonly=on,file=fat:$esp" \
+  -device "virtio-blk-pci,drive=esp,$devices,bootindex=1" \
+  -netdev "$net" -device "virtio-net-pci,netdev=net0,$devices,romfile=" </dev/null &
+child=$!
+wait "$child"
+child=''

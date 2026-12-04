@@ -1,0 +1,15 @@
+.lake/
+target/
+*.eif
+*.bzImage
+*.elf
+*.pcrs.json
+*.vhd
+deploy/*.pem
+deploy/keys/
+deploy/logs/
+deploy/state/
+deploy/endorsements/
+deploy/azure-state/
+deploy/*-proof.json
+deploy/pog-nitro-relay-linux-amd64

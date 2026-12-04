@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Package an EFI application into a 1 MiB-aligned fixed-size GPT VHD suitable for Azure Gen2 CVM upload.
+#
+#   ./scripts/azure-vhd BOOTX64.EFI OUT.vhd
+set -euo pipefail
+[[ $# -eq 2 && -r "$1" ]] || { echo "usage: scripts/azure-vhd BOOTX64.EFI OUT.vhd" >&2; exit 2; }
+app="$(realpath "$1")"
+out="$(realpath -m "$2")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/azure-vhd.XXXXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+
+export SOURCE_DATE_EPOCH=0 MTOOLS_SKIP_CHECK=1 TZ=UTC
+cd "$work"
+
+truncate -s 64M esp.img
+mkfs.vfat -F 32 -n SILO -i 51104F5E --invariant esp.img > /dev/null
+cp "$app" BOOTX64.EFI
+touch -d '1980-01-01 00:00:00' BOOTX64.EFI
+mmd -i esp.img ::EFI ::EFI/BOOT
+mcopy -i esp.img -m BOOTX64.EFI ::EFI/BOOT/BOOTX64.EFI
+
+# 128 MiB raw GPT disk -> fixed VHD (128 MiB + 512B footer = 134218240 bytes)
+truncate -s 128M disk.raw
+sgdisk --clear --disk-guid=5110f5e0-0000-4000-8000-000000000001 \
+  --new=1:2048:+64M --typecode=1:ef00 --change-name=1:EFI \
+  --partition-guid=1:5110f5e0-0000-4000-8000-000000000002 disk.raw > /dev/null
+dd if=esp.img of=disk.raw bs=1M seek=1 conv=notrunc status=none
+qemu-img convert -f raw -O vpc -o subformat=fixed,force_size disk.raw "$out"
+stat -c '%s %n' "$out" 2>/dev/null || stat -f '%z %N' "$out"

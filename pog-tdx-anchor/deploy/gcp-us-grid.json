@@ -1,0 +1,92 @@
+{
+  "version": "1.0.0",
+  "grid_name": "pog-gcp-us-tdx",
+  "description": "5-node zero-Linux pure-Lean-4 Intel TDX GCP C3 US constellation",
+  "anchors": [
+    {
+      "anchor_id": "gcp-us-central1-silo-tdx",
+      "cloud_provider": "gcp",
+      "region": "us-central1",
+      "city": "Council Bluffs, IA",
+      "tee_vendor": "IntelTdx",
+      "instance_type": "c3-standard-4",
+      "location": {
+        "lat": 41.2619,
+        "lon": -95.8608
+      },
+      "endpoint_tcp": "136.65.102.207:7443",
+      "endpoint_udp": "136.65.102.207:40000",
+      "public_key_hex": "081a8c840587fafb4e11de388b33ace53e4cc0fe582834a04b7f02db493076ea",
+      "https_url": "https://dsm-gcp.a.pog.easyenclave.com",
+      "slug": "dsm-gcp"
+    },
+    {
+      "anchor_id": "gcp-us-east1-silo-tdx",
+      "cloud_provider": "gcp",
+      "region": "us-east1",
+      "city": "Moncks Corner, SC",
+      "tee_vendor": "IntelTdx",
+      "instance_type": "c3-standard-4",
+      "location": {
+        "lat": 33.196,
+        "lon": -80.0131
+      },
+      "endpoint_tcp": "35.243.196.146:7443",
+      "endpoint_udp": "35.243.196.146:40000",
+      "public_key_hex": "2f73634a8e3e652ec45b107364b82c48c42d782b1837d8ed88a8ca9c05e6e80d",
+      "https_url": "https://chs-gcp.a.pog.easyenclave.com",
+      "slug": "chs-gcp"
+    },
+    {
+      "anchor_id": "gcp-us-east4-silo-tdx",
+      "cloud_provider": "gcp",
+      "region": "us-east4",
+      "city": "Ashburn, VA (GCP)",
+      "tee_vendor": "IntelTdx",
+      "instance_type": "c3-standard-4",
+      "location": {
+        "lat": 39.0438,
+        "lon": -77.4874
+      },
+      "endpoint_tcp": "34.48.6.252:7443",
+      "endpoint_udp": "34.48.6.252:40000",
+      "public_key_hex": "3463717c189e536d06942a1c6fa9857053c1dbad59ef5684933ceaaa600db61c",
+      "https_url": "https://iad-gcp.a.pog.easyenclave.com",
+      "slug": "iad-gcp"
+    },
+    {
+      "anchor_id": "gcp-us-east5-silo-tdx",
+      "cloud_provider": "gcp",
+      "region": "us-east5",
+      "city": "Columbus, OH",
+      "tee_vendor": "IntelTdx",
+      "instance_type": "c3-standard-4",
+      "location": {
+        "lat": 39.9612,
+        "lon": -82.9988
+      },
+      "endpoint_tcp": "34.153.29.55:7443",
+      "endpoint_udp": "34.153.29.55:40000",
+      "public_key_hex": "a8f4596082b8547ab421cf53ff5c6584d561d04f529b52e6772438b35d91616c",
+      "https_url": "https://cmh-gcp.a.pog.easyenclave.com",
+      "slug": "cmh-gcp"
+    },
+    {
+      "anchor_id": "gcp-us-west1-silo-tdx",
+      "cloud_provider": "gcp",
+      "region": "us-west1",
+      "city": "The Dalles, OR",
+      "tee_vendor": "IntelTdx",
+      "instance_type": "c3-standard-4",
+      "location": {
+        "lat": 45.5946,
+        "lon": -121.1787
+      },
+      "endpoint_tcp": "8.235.58.214:7443",
+      "endpoint_udp": "8.235.58.214:40000",
+      "public_key_hex": "a3e47f497eb578a7087b96040cebd74d5ba5d6179f884f1ae96e04e4bcbd210b",
+      "https_url": "https://pdx-gcp.a.pog.easyenclave.com",
+      "slug": "pdx-gcp"
+    }
+  ]
+}

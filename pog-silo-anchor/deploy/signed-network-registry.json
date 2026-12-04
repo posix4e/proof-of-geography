@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "network_id": "pog.easyenclave.com",
+  "operator_name": "posix4e",
+  "root_public_key_hex": "37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727",
+  "issued_at_unix_s": 1796396629,
+  "expires_at_unix_s": 1804172629,
+  "grid": {
+    "version": "1.0.0",
+    "grid_name": "pog.easyenclave.com",
+    "description": "17-node 3-cloud (AWS Nitro + zero-Linux Intel TDX GCP C3 + zero-Linux Azure CVM AMD SEV-SNP & Intel TDX) POG constellation",
+    "anchors": [
+      {
+        "anchor_id": "aws-us-east-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "us-east-1",
+        "city": "Ashburn, VA",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 39.018,
+          "lon": -77.459
+        },
+        "endpoint_tcp": "44.195.68.46:7443",
+        "endpoint_udp": "44.195.68.46:40000-40999",
+        "https_url": "https://iad-silo.a.pog.easyenclave.com",
+        "public_key_hex": "adbfde8be606bebd1af1da43ee53089edf05ccaff295f96686b19c5834d7495b",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-us-east-2-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "us-east-2",
+        "city": "Columbus, OH",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 39.9612,
+          "lon": -82.9988
+        },
+        "endpoint_tcp": "18.188.221.68:7443",
+        "endpoint_udp": "18.188.221.68:40000-40999",
+        "https_url": "https://cmh-silo.a.pog.easyenclave.com",
+        "public_key_hex": "43217f11760fea1af68fdd9929f9981ee72a04202fe5625d07c867286f867680",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-us-west-2-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "us-west-2",
+        "city": "Boardman, OR",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 45.8399,
+          "lon": -119.7006
+        },
+        "endpoint_tcp": "34.219.23.180:7443",
+        "endpoint_udp": "34.219.23.180:40000-40999",
+        "https_url": "https://pdx-silo.a.pog.easyenclave.com",
+        "public_key_hex": "d1a06432b83c9f4ae70d6ff94a5db6907375eb239eafe621508837bde0eaab69",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-eu-west-2-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "eu-west-2",
+        "city": "London, UK",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 51.5074,
+          "lon": -0.1278
+        },
+        "endpoint_tcp": "13.40.176.211:7443",
+        "endpoint_udp": "13.40.176.211:40000-40999",
+        "https_url": "https://lhr-silo.a.pog.easyenclave.com",
+        "public_key_hex": "5e2eb01378bb45eccf576d360f9e47b8258c41abe1c62d291690b52c350e5a94",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-eu-central-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "eu-central-1",
+        "city": "Frankfurt, DE",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 50.1167,
+          "lon": 8.6833
+        },
+        "endpoint_tcp": "18.157.159.251:7443",
+        "endpoint_udp": "18.157.159.251:40000-40999",
+        "https_url": "https://fra-silo.a.pog.easyenclave.com",
+        "public_key_hex": "94dd4a9152ff85c55177b7cbda2bd664b9df89da9402542b7b5ce0158858294c",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-northeast-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "ap-northeast-1",
+        "city": "Tokyo, JP",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 35.6895,
+          "lon": 139.6917
+        },
+        "endpoint_tcp": "54.65.190.16:7443",
+        "endpoint_udp": "54.65.190.16:40000-40999",
+        "https_url": "https://nrt-silo.a.pog.easyenclave.com",
+        "public_key_hex": "2990672146b961136010ff51f6489521bfd03312c9eaf8c1e56aeb6e75bc9970",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-southeast-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "ap-southeast-1",
+        "city": "Singapore",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 1.3521,
+          "lon": 103.8198
+        },
+        "endpoint_tcp": "56.10.11.161:7443",
+        "endpoint_udp": "56.10.11.161:40000-40999",
+        "https_url": "https://sin-silo.a.pog.easyenclave.com",
+        "public_key_hex": "6bccd241d39b3dea3228589d4712012f6708ae7769233e66544c931a2f3bbeaf",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-ap-south-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "ap-south-1",
+        "city": "Mumbai, IN",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": 19.076,
+          "lon": 72.8777
+        },
+        "endpoint_tcp": "15.206.211.166:7443",
+        "endpoint_udp": "15.206.211.166:40000-40999",
+        "https_url": "https://bom-silo.a.pog.easyenclave.com",
+        "public_key_hex": "4f12e842a5cdcfcbaf6aa185ff39317e66218cbca3caf5f0094610cddd5eedb9",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "aws-sa-east-1-silo-nitro",
+        "cloud_provider": "aws",
+        "region": "sa-east-1",
+        "city": "São Paulo, BR",
+        "tee_vendor": "AwsNitro",
+        "instance_type": "c6i.xlarge",
+        "location": {
+          "lat": -23.5505,
+          "lon": -46.6333
+        },
+        "endpoint_tcp": "56.124.12.80:7443",
+        "endpoint_udp": "56.124.12.80:40000-40999",
+        "https_url": "https://gru-silo.a.pog.easyenclave.com",
+        "public_key_hex": "fb2fe34a84ea9253166a39fccd58a8e9382ddebba0943fcc4fddd2482fbed033",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-us-central1-silo-tdx",
+        "cloud_provider": "gcp",
+        "region": "us-central1",
+        "city": "Council Bluffs, IA",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 41.2619,
+          "lon": -95.8608
+        },
+        "endpoint_tcp": "136.65.102.207:7443",
+        "endpoint_udp": "136.65.102.207:40000",
+        "https_url": "https://dsm-gcp.a.pog.easyenclave.com",
+        "public_key_hex": "204923b44f90d2a6628e4e6f5d6a4c1a3098d50fa3d2117ff4011e8390b5b853",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-us-east1-silo-tdx",
+        "cloud_provider": "gcp",
+        "region": "us-east1",
+        "city": "Moncks Corner, SC",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 33.196,
+          "lon": -80.0131
+        },
+        "endpoint_tcp": "35.243.196.146:7443",
+        "endpoint_udp": "35.243.196.146:40000",
+        "https_url": "https://chs-gcp.a.pog.easyenclave.com",
+        "public_key_hex": "7213447802de64867592e1ad059f5147f2ede3a0d59d3b2097dae031f723156a",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-us-east4-silo-tdx",
+        "cloud_provider": "gcp",
+        "region": "us-east4",
+        "city": "Ashburn, VA (GCP)",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 39.0438,
+          "lon": -77.4874
+        },
+        "endpoint_tcp": "34.48.6.252:7443",
+        "endpoint_udp": "34.48.6.252:40000",
+        "https_url": "https://iad-gcp.a.pog.easyenclave.com",
+        "public_key_hex": "84843f2404e5186c3ddc938e07ea07e9e328e8f036bb5824d1f14b7ad459c462",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-us-east5-silo-tdx",
+        "cloud_provider": "gcp",
+        "region": "us-east5",
+        "city": "Columbus, OH",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 39.9612,
+          "lon": -82.9988
+        },
+        "endpoint_tcp": "34.153.29.55:7443",
+        "endpoint_udp": "34.153.29.55:40000",
+        "https_url": "https://cmh-gcp.a.pog.easyenclave.com",
+        "public_key_hex": "cf5990683ad396a4f217cb38a76719397740091ca639a62cf31329c737b8a858",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "gcp-us-west1-silo-tdx",
+        "cloud_provider": "gcp",
+        "region": "us-west1",
+        "city": "The Dalles, OR",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "c3-standard-4",
+        "location": {
+          "lat": 45.5946,
+          "lon": -121.1787
+        },
+        "endpoint_tcp": "8.235.58.214:7443",
+        "endpoint_udp": "8.235.58.214:40000",
+        "https_url": "https://pdx-gcp.a.pog.easyenclave.com",
+        "public_key_hex": "c50b1904414b6c98c67d497738723d189a4b780e33b66ee1bf349e0f9ddfbfd2",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "azure-southcentralus-silo-snp",
+        "cloud_provider": "azure",
+        "region": "southcentralus",
+        "city": "San Antonio, TX",
+        "tee_vendor": "AmdSevSnp",
+        "instance_type": "Standard_DC2as_v6",
+        "location": {
+          "lat": 29.4241,
+          "lon": -98.4936
+        },
+        "endpoint_tcp": "20.225.128.197:7443",
+        "endpoint_udp": "20.225.128.197:40000",
+        "https_url": "https://sat-az.a.pog.easyenclave.com",
+        "public_key_hex": "95cdce26efc60ddad79455d260502921aa6fa4cbd911912965a74890da63c229",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "azure-westus-silo-tdx",
+        "cloud_provider": "azure",
+        "region": "westus",
+        "city": "San Jose, CA",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "Standard_DC2es_v6",
+        "location": {
+          "lat": 37.3382,
+          "lon": -121.8863
+        },
+        "endpoint_tcp": "13.83.218.181:7443",
+        "endpoint_udp": "13.83.218.181:40000",
+        "https_url": "https://sjc-az.a.pog.easyenclave.com",
+        "public_key_hex": "03029ea4c3762e90a1cd0ff4c8b505b21a9fa4b6150c6ee986846fe4cb7bf6dc",
+        "coordinate_basis": null
+      },
+      {
+        "anchor_id": "azure-westus3-silo-tdx",
+        "cloud_provider": "azure",
+        "region": "westus3",
+        "city": "Phoenix, AZ",
+        "tee_vendor": "IntelTdx",
+        "instance_type": "Standard_DC2es_v6",
+        "location": {
+          "lat": 33.4484,
+          "lon": -112.074
+        },
+        "endpoint_tcp": "20.172.6.240:7443",
+        "endpoint_udp": "20.172.6.240:40000",
+        "https_url": "https://phx-az.a.pog.easyenclave.com",
+        "public_key_hex": "389a2dc6437fa15800b7fda01281ababae73979bda2236eab6d1dfe63432847b",
+        "coordinate_basis": null
+      }
+    ]
+  },
+  "operator_signature_hex": "c8e4dcf9a55d4adeadf26773075ca774c237f0ad2766a391a8351816fa60949863cdcbd4738595575108bbb62686f27cb0abca41bf3f2a7a2398c1a5c6bf290c"
+}

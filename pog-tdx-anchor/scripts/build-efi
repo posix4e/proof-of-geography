@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build a relocatable UEFI application (`BOOTX64.EFI`) for pog-tdx-anchor
+# using cluck's (`../cluck`) minimal Lean runtime and EFI/TDX boot stub.
+#
+# Usage:
+#   ./scripts/build-efi [tdx|dev] [executable]
+
+profile="${1:-tdx}"
+require_cvm=0
+case "$profile" in
+  tdx) require_tdx=1 ;;
+  cvm|azure) require_tdx=0; require_cvm=1 ;;
+  dev) require_tdx=0 ;;
+  *) echo "usage: scripts/build-efi [tdx|cvm|azure|dev] [executable]" >&2; exit 2 ;;
+esac
+name="${2:-pog-tdx-os}"
+here="$(cd "$(dirname "$0")/.." && pwd)"
+os="${SILO_OS_DIR:-"$(cd "$here/../cluck" && pwd)"}"
+
+cd "$here"
+prefix="$(lean --print-prefix)"
+if [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]]; then
+  libs="$prefix/lib/lean"
+else
+  version="$(lean --version | sed -E 's/.*version ([0-9.]+).*/\1/')"
+  libs="${SILO_LINUX_TOOLCHAIN:-$HOME/.elan/cross/lean-$version-linux}/lib/lean"
+fi
+[[ -f "$libs/libInit.a" && -f "$libs/libStd.a" ]] || {
+  echo "build-efi: missing x86-64 Linux Lean archives in $libs" >&2; exit 2;
+}
+
+(cd "$os" && lake build mini-print >/dev/null)
+lake build "$name"
+
+out=".lake/build/efi/$profile/$name"
+objects="$out/obj"
+rm -rf "$objects"
+mkdir -p "$objects"
+
+ld="$prefix/bin/ld.lld"
+if [[ ! -x "$ld" ]]; then
+  ln -sf "$prefix/bin/ld64.lld" "$objects/ld.lld"
+  ld="$objects/ld.lld"
+fi
+
+flags=(--target=x86_64-unknown-none-elf -ffreestanding -nostdinc -isystem "$prefix/include/clang"
+       -I "$prefix/include" -I "$os/rt" -I "$os/boot/efi" -O2 -fno-stack-protector -mno-red-zone -fPIE
+       -ffile-prefix-map="$here/"= -ffile-prefix-map="$os/"=silo-os/ -ffile-prefix-map="$prefix/"=lean-toolchain/
+       -fdata-sections -ffunction-sections)
+inputs=()
+compile() {
+  local from="$1"; shift
+  local obj="$objects/${#inputs[@]}.o"
+  "$prefix/bin/clang" -c "${flags[@]}" "$@" "$from" -o "$obj"
+  inputs+=("$obj")
+}
+
+"$os/scripts/print-runtime" "$objects/printed"
+for src in "$os"/rt/*.c "$objects"/printed/*.c; do
+  compile "$src" -Wall -Wextra -Werror
+done
+compile "$os/rt/bare/libc.c" -fno-builtin -Wall -Wextra -Werror
+compile "$os/rt/bare/platform.c" -Wall -Wextra -Werror
+compile "$os/boot/efi/platform.c" -DREQUIRE_TDX="$require_tdx" -DREQUIRE_CVM="$require_cvm" -Wall -Wextra -Werror
+compile "$os/boot/efi/hw.c" -Wall -Wextra -Werror
+compile "$os/boot/efi/hv.c" -Wall -Wextra -Werror
+compile "$here/rt/wallclock_efi.c" -Wall -Wextra -Werror
+compile "$here/rt/azure_probe_efi.c" -Wall -Wextra -Werror
+
+while IFS= read -r arg; do
+  arg="${arg#\"}"; arg="${arg%\"}"
+  case "$arg" in
+    *.c.o.export) compile "${arg%.o.export}" -DNDEBUG -w ;;
+  esac
+done < ".lake/build/bin/$name.rsp"
+
+"$ld" -pie --no-dynamic-linker -z text -z defs --gc-sections -T "$os/boot/efi/link.ld" \
+  -Map="$objects/image.map" -o "$objects/image.elf" "${inputs[@]}" \
+  --start-group "$libs/libInit.a" "$libs/libStd.a" --end-group
+
+python3 "$os/boot/efi/mkefi.py" "$objects/image.elf" "$out/BOOTX64.EFI"
+echo "$out/BOOTX64.EFI"

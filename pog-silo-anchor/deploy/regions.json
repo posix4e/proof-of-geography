@@ -1,0 +1,174 @@
+{
+  "regions": [
+    {
+      "region": "us-east-1",
+      "anchor_id": "aws-us-east-1-silo-nitro",
+      "slug": "iad-silo",
+      "city": "Ashburn, VA",
+      "lat": 39.018,
+      "lon": -77.459,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "us-east-2",
+      "anchor_id": "aws-us-east-2-silo-nitro",
+      "slug": "cmh-silo",
+      "city": "Columbus, OH",
+      "lat": 39.9612,
+      "lon": -82.9988,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "us-west-2",
+      "anchor_id": "aws-us-west-2-silo-nitro",
+      "slug": "pdx-silo",
+      "city": "Boardman, OR",
+      "lat": 45.8399,
+      "lon": -119.7006,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "eu-west-2",
+      "anchor_id": "aws-eu-west-2-silo-nitro",
+      "slug": "lhr-silo",
+      "city": "London, UK",
+      "lat": 51.5074,
+      "lon": -0.1278,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "eu-central-1",
+      "anchor_id": "aws-eu-central-1-silo-nitro",
+      "slug": "fra-silo",
+      "city": "Frankfurt, DE",
+      "lat": 50.1167,
+      "lon": 8.6833,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "ap-northeast-1",
+      "anchor_id": "aws-ap-northeast-1-silo-nitro",
+      "slug": "nrt-silo",
+      "city": "Tokyo, JP",
+      "lat": 35.6895,
+      "lon": 139.6917,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "ap-southeast-1",
+      "anchor_id": "aws-ap-southeast-1-silo-nitro",
+      "slug": "sin-silo",
+      "city": "Singapore",
+      "lat": 1.3521,
+      "lon": 103.8198,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "ap-south-1",
+      "anchor_id": "aws-ap-south-1-silo-nitro",
+      "slug": "bom-silo",
+      "city": "Mumbai, IN",
+      "lat": 19.076,
+      "lon": 72.8777,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "sa-east-1",
+      "anchor_id": "aws-sa-east-1-silo-nitro",
+      "slug": "gru-silo",
+      "city": "São Paulo, BR",
+      "lat": -23.5505,
+      "lon": -46.6333,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": true
+    },
+    {
+      "region": "us-west-1",
+      "anchor_id": "aws-us-west-1-silo-nitro",
+      "slug": "sjc-silo",
+      "city": "San Jose, CA",
+      "lat": 37.3382,
+      "lon": -121.8863,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "ca-central-1",
+      "anchor_id": "aws-ca-central-1-silo-nitro",
+      "slug": "yul-silo",
+      "city": "Montreal, CA",
+      "lat": 45.5017,
+      "lon": -73.5673,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "eu-west-1",
+      "anchor_id": "aws-eu-west-1-silo-nitro",
+      "slug": "dub-silo",
+      "city": "Dublin, IE",
+      "lat": 53.3498,
+      "lon": -6.2603,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "eu-west-3",
+      "anchor_id": "aws-eu-west-3-silo-nitro",
+      "slug": "cdg-silo",
+      "city": "Paris, FR",
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "eu-north-1",
+      "anchor_id": "aws-eu-north-1-silo-nitro",
+      "slug": "arn-silo",
+      "city": "Stockholm, SE",
+      "lat": 59.3293,
+      "lon": 18.0686,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "ap-northeast-2",
+      "anchor_id": "aws-ap-northeast-2-silo-nitro",
+      "slug": "icn-silo",
+      "city": "Seoul, KR",
+      "lat": 37.5665,
+      "lon": 126.978,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "ap-northeast-3",
+      "anchor_id": "aws-ap-northeast-3-silo-nitro",
+      "slug": "kix-silo",
+      "city": "Osaka, JP",
+      "lat": 34.6937,
+      "lon": 135.5023,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    },
+    {
+      "region": "ap-southeast-2",
+      "anchor_id": "aws-ap-southeast-2-silo-nitro",
+      "slug": "syd-silo",
+      "city": "Sydney, AU",
+      "lat": -33.8688,
+      "lon": 151.2093,
+      "instance_type": "c6i.xlarge",
+      "default_constellation": false
+    }
+  ]
+}
