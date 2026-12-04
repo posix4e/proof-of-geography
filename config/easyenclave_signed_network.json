@@ -3,8 +3,8 @@
   "network_id": "pog.easyenclave.com",
   "operator_name": "posix4e",
   "root_public_key_hex": "37f0ca7f4b452691c837790c61ee3ee4bea1a8e0b3a60c407e71fac295dd5727",
-  "issued_at_unix_s": 1795894909,
-  "expires_at_unix_s": 1803670909,
+  "issued_at_unix_s": 1796368269,
+  "expires_at_unix_s": 1804144269,
   "grid": {
     "version": "1.0.0",
     "grid_name": "pog.easyenclave.com",
@@ -23,9 +23,9 @@
         },
         "endpoint_tcp": "44.195.68.46:7443",
         "endpoint_udp": "44.195.68.46:40000-40999",
-        "public_key_hex": "7a5eb603cabf9b539dbf01b2c3e3d9b1a216588a7b0ce4252cd10c3162509392",
         "https_url": "https://iad-silo.a.pog.easyenclave.com",
-        "slug": "iad-silo"
+        "public_key_hex": "7a5eb603cabf9b539dbf01b2c3e3d9b1a216588a7b0ce4252cd10c3162509392",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-us-east-2-silo-nitro",
@@ -40,9 +40,9 @@
         },
         "endpoint_tcp": "18.188.221.68:7443",
         "endpoint_udp": "18.188.221.68:40000-40999",
-        "public_key_hex": "63dd04c7fd5474fbeb79e740dd4c008c87e8bb3ca2fc30787e80da46693869c9",
         "https_url": "https://cmh-silo.a.pog.easyenclave.com",
-        "slug": "cmh-silo"
+        "public_key_hex": "63dd04c7fd5474fbeb79e740dd4c008c87e8bb3ca2fc30787e80da46693869c9",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-us-west-2-silo-nitro",
@@ -57,9 +57,9 @@
         },
         "endpoint_tcp": "34.219.23.180:7443",
         "endpoint_udp": "34.219.23.180:40000-40999",
-        "public_key_hex": "0f1cfb1a1f677be778e80f0d16cda989c203f6c339e66851ac3f5ab54f6583f3",
         "https_url": "https://pdx-silo.a.pog.easyenclave.com",
-        "slug": "pdx-silo"
+        "public_key_hex": "0f1cfb1a1f677be778e80f0d16cda989c203f6c339e66851ac3f5ab54f6583f3",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-eu-west-2-silo-nitro",
@@ -74,9 +74,9 @@
         },
         "endpoint_tcp": "13.40.176.211:7443",
         "endpoint_udp": "13.40.176.211:40000-40999",
-        "public_key_hex": "83f0011f5254edd9306f95fbc82f17276e04bdb3edf20bc6590c21fec34fbaaf",
         "https_url": "https://lhr-silo.a.pog.easyenclave.com",
-        "slug": "lhr-silo"
+        "public_key_hex": "83f0011f5254edd9306f95fbc82f17276e04bdb3edf20bc6590c21fec34fbaaf",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-eu-central-1-silo-nitro",
@@ -91,9 +91,9 @@
         },
         "endpoint_tcp": "18.157.159.251:7443",
         "endpoint_udp": "18.157.159.251:40000-40999",
-        "public_key_hex": "700ef63fb16c1eb05296d03504b7305f2a5348bdde60992e0d87081f640bde1f",
         "https_url": "https://fra-silo.a.pog.easyenclave.com",
-        "slug": "fra-silo"
+        "public_key_hex": "700ef63fb16c1eb05296d03504b7305f2a5348bdde60992e0d87081f640bde1f",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-ap-northeast-1-silo-nitro",
@@ -108,9 +108,9 @@
         },
         "endpoint_tcp": "54.65.190.16:7443",
         "endpoint_udp": "54.65.190.16:40000-40999",
-        "public_key_hex": "a9190e6cc74c79060f1fcb0291ccc8f8f2da1c63b73110a0990bdf3dfb1b12ff",
         "https_url": "https://nrt-silo.a.pog.easyenclave.com",
-        "slug": "nrt-silo"
+        "public_key_hex": "a9190e6cc74c79060f1fcb0291ccc8f8f2da1c63b73110a0990bdf3dfb1b12ff",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-ap-southeast-1-silo-nitro",
@@ -125,9 +125,9 @@
         },
         "endpoint_tcp": "56.10.11.161:7443",
         "endpoint_udp": "56.10.11.161:40000-40999",
-        "public_key_hex": "860c1834b6d5a30a94b320254dcf8d14cfa7c36a8528cb0ed521fd4ae3ff57f9",
         "https_url": "https://sin-silo.a.pog.easyenclave.com",
-        "slug": "sin-silo"
+        "public_key_hex": "860c1834b6d5a30a94b320254dcf8d14cfa7c36a8528cb0ed521fd4ae3ff57f9",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-ap-south-1-silo-nitro",
@@ -142,9 +142,9 @@
         },
         "endpoint_tcp": "15.206.211.166:7443",
         "endpoint_udp": "15.206.211.166:40000-40999",
-        "public_key_hex": "4fc63c8dbb9dfc77125c7a79b3aa5ca230b3a2115add2a9c557e9477f151ee72",
         "https_url": "https://bom-silo.a.pog.easyenclave.com",
-        "slug": "bom-silo"
+        "public_key_hex": "4fc63c8dbb9dfc77125c7a79b3aa5ca230b3a2115add2a9c557e9477f151ee72",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "aws-sa-east-1-silo-nitro",
@@ -159,9 +159,9 @@
         },
         "endpoint_tcp": "56.124.12.80:7443",
         "endpoint_udp": "56.124.12.80:40000-40999",
-        "public_key_hex": "fb180ed8d4b363f49c82dd8547ad897b31195a2e05126440c55e5e904c6bdb1d",
         "https_url": "https://gru-silo.a.pog.easyenclave.com",
-        "slug": "gru-silo"
+        "public_key_hex": "fb180ed8d4b363f49c82dd8547ad897b31195a2e05126440c55e5e904c6bdb1d",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "gcp-us-central1-silo-tdx",
@@ -176,9 +176,9 @@
         },
         "endpoint_tcp": "136.65.102.207:7443",
         "endpoint_udp": "136.65.102.207:40000",
-        "public_key_hex": "081a8c840587fafb4e11de388b33ace53e4cc0fe582834a04b7f02db493076ea",
         "https_url": "https://dsm-gcp.a.pog.easyenclave.com",
-        "slug": "dsm-gcp"
+        "public_key_hex": "204923b44f90d2a6628e4e6f5d6a4c1a3098d50fa3d2117ff4011e8390b5b853",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "gcp-us-east1-silo-tdx",
@@ -193,9 +193,9 @@
         },
         "endpoint_tcp": "35.243.196.146:7443",
         "endpoint_udp": "35.243.196.146:40000",
-        "public_key_hex": "2f73634a8e3e652ec45b107364b82c48c42d782b1837d8ed88a8ca9c05e6e80d",
         "https_url": "https://chs-gcp.a.pog.easyenclave.com",
-        "slug": "chs-gcp"
+        "public_key_hex": "7213447802de64867592e1ad059f5147f2ede3a0d59d3b2097dae031f723156a",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "gcp-us-east4-silo-tdx",
@@ -210,9 +210,9 @@
         },
         "endpoint_tcp": "34.48.6.252:7443",
         "endpoint_udp": "34.48.6.252:40000",
-        "public_key_hex": "3463717c189e536d06942a1c6fa9857053c1dbad59ef5684933ceaaa600db61c",
         "https_url": "https://iad-gcp.a.pog.easyenclave.com",
-        "slug": "iad-gcp"
+        "public_key_hex": "84843f2404e5186c3ddc938e07ea07e9e328e8f036bb5824d1f14b7ad459c462",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "gcp-us-east5-silo-tdx",
@@ -227,9 +227,9 @@
         },
         "endpoint_tcp": "34.153.29.55:7443",
         "endpoint_udp": "34.153.29.55:40000",
-        "public_key_hex": "a8f4596082b8547ab421cf53ff5c6584d561d04f529b52e6772438b35d91616c",
         "https_url": "https://cmh-gcp.a.pog.easyenclave.com",
-        "slug": "cmh-gcp"
+        "public_key_hex": "cf5990683ad396a4f217cb38a76719397740091ca639a62cf31329c737b8a858",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "gcp-us-west1-silo-tdx",
@@ -244,9 +244,9 @@
         },
         "endpoint_tcp": "8.235.58.214:7443",
         "endpoint_udp": "8.235.58.214:40000",
-        "public_key_hex": "a3e47f497eb578a7087b96040cebd74d5ba5d6179f884f1ae96e04e4bcbd210b",
         "https_url": "https://pdx-gcp.a.pog.easyenclave.com",
-        "slug": "pdx-gcp"
+        "public_key_hex": "c50b1904414b6c98c67d497738723d189a4b780e33b66ee1bf349e0f9ddfbfd2",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "azure-southcentralus-silo-snp",
@@ -261,9 +261,9 @@
         },
         "endpoint_tcp": "20.225.128.197:7443",
         "endpoint_udp": "20.225.128.197:40000",
-        "public_key_hex": "56136268c0bfa435693840d04d7750011afd7aee69649663991469667375b8bf",
-        "https_url": "http://20.225.128.197:7445",
-        "slug": "sat-az"
+        "https_url": "https://sat-az.a.pog.easyenclave.com",
+        "public_key_hex": "95cdce26efc60ddad79455d260502921aa6fa4cbd911912965a74890da63c229",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "azure-westus-silo-tdx",
@@ -278,9 +278,9 @@
         },
         "endpoint_tcp": "13.83.218.181:7443",
         "endpoint_udp": "13.83.218.181:40000",
-        "public_key_hex": "bdd0fcf90769526623923271fe0c1ebe258130da60a53dc1a4dbafe0a21ed06f",
-        "https_url": "http://13.83.218.181:7445",
-        "slug": "sjc-az"
+        "https_url": "https://sjc-az.a.pog.easyenclave.com",
+        "public_key_hex": "03029ea4c3762e90a1cd0ff4c8b505b21a9fa4b6150c6ee986846fe4cb7bf6dc",
+        "coordinate_basis": null
       },
       {
         "anchor_id": "azure-westus3-silo-tdx",
@@ -295,11 +295,11 @@
         },
         "endpoint_tcp": "20.172.6.240:7443",
         "endpoint_udp": "20.172.6.240:40000",
-        "public_key_hex": "67a48fede1b96876b283c46ff5daf7b0a622c5fac053645a6ec80362a8e825d7",
-        "https_url": "http://20.172.6.240:7445",
-        "slug": "phx-az"
+        "https_url": "https://phx-az.a.pog.easyenclave.com",
+        "public_key_hex": "389a2dc6437fa15800b7fda01281ababae73979bda2236eab6d1dfe63432847b",
+        "coordinate_basis": null
       }
     ]
   },
-  "operator_signature_hex": "72b93a8e5a3818fb1ebbeb5438e6600a6581645d617e713f0bc00270b02db288e596209397bbd4b54206d11831e87c7ca7843325d5d0c13f7b9291efb010680b"
+  "operator_signature_hex": "282f71d04988e4b6ecf1e7f78a193a27bda9825ed66d7a86d22a3a90b2d76b4d128d63c47bdc83d81c418e61fa4fa116f83427bb73b5b7dbf4740adf8ba3f30f"
 }
